@@ -4,16 +4,10 @@ This directory started from an earlier Cerbo prototype and evolves together with
 the library. README/INSTALL do not establish compatibility with every Venus
 OS/GUIv2 release. Test on the intended Cerbo before installation.
 
-When using the installer, copy this directory as `/data/dbus-n2k-dimmer` on
-the GX (not `/data/cerbo`). For example, from the repository root:
-
-```sh
-scp -r integrations/cerbo root@<gx-ip>:/data/dbus-n2k-dimmer
-```
-
-Do not install over an existing directory without reviewing/backing up its
-`config`; the example above is for a new installation. Follow INSTALL.md for
-the prototype's service setup and verify it on the target Venus OS version.
+This directory is a SetupHelper-style package (`version`, `setup`,
+`services/`). It was split out of `NMEA2000-STM32/integrations/cerbo` with its
+history. Install it with venuspkg or PackageManager, see INSTALL.md; `setup`
+also works on devices without SetupHelper.
 
 Changes in this baseline:
 
@@ -40,6 +34,6 @@ ACK/error display and configuration UI beyond custom names remain development
 work. Its own address persistence and complete protocol handling also need review;
 the new STM32 EEPROM implementation does not automatically change the Linux node.
 
-The draft `config` retains the supplied `CHANNEL=can8`. Choose your actual
-SocketCAN interface before running the installer. Installer scripts are included
-for continuity, but are not executed by the library build or tests.
+`config.default` keeps `CHANNEL=can8`. The live configuration is
+`/data/setupOptions/dbus-n2k-dimmer/config` on the device; set the actual
+SocketCAN interface there.

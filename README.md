@@ -185,129 +185,99 @@ fertig gegolten und wäre dauerhaft verschwunden, ohne dass etwas im Log fehlt.
 
 ## Installation
 
-Schritt für Schritt inklusive sauberer Neuinstallation: **[INSTALL.md](INSTALL.md)**.
+Der Treiber ist ein Paket im Format von SetupHelper/PackageManager
+(`version`, `setup`, `services/`). Er lässt sich auf drei Wegen installieren
+und aktualisieren, Einzelheiten in **[INSTALL.md](INSTALL.md)**:
 
-```sh
-scp -r dbus-n2k-dimmer root@<gx-ip>:/data/
-ssh root@<gx-ip> "sh /data/dbus-n2k-dimmer/install.sh"
-```
+* **venuspkg** auf dem PC (Windows-GUI, per SSH): holt die Versionen von
+  GitHub, spielt sie ein, rollt zurück, startet neu, zeigt Log und Config.
+  Der GX braucht dafür kein Internet.
+* **PackageManager**, wenn SetupHelper installiert ist (Menü nur in der
+  klassischen Oberfläche): Paket `dbus-n2k-dimmer`, GitHub-User `djalex95`,
+  Branch/Tag `latest`.
+* **Von Hand**: Archiv eines Tags nach `/data/dbus-n2k-dimmer` entpacken,
+  dann `/data/dbus-n2k-dimmer/setup install`.
 
-Braucht kein `python-can` — der Treiber spricht SocketCAN direkt über
-`AF_CAN` aus der Standardbibliothek.
+`setup` arbeitet mit und ohne SetupHelper. Ohne SetupHelper kopiert es den
+Dienst nach `/opt/victronenergy/service` und `/service` und trägt in
+`/data/rc.local` einen markierten Block ein, der nach einem Venus-OS-Update
+`setup boot` aufruft und den Dienst wieder einspielt. Mit SetupHelper
+übernimmt das PackageManager.
 
-`velib_python` nimmt er, wenn vorhanden, aus
-`/opt/victronenergy/dbus-systemcalc-py/ext/velib_python`. Sicherer ist eine
-eigene Kopie, die kein Firmware-Update wegräumen kann:
-
-```sh
-git clone https://github.com/victronenergy/velib_python \
-          /data/dbus-n2k-dimmer/ext/velib_python
-```
-
-Die mitgelieferte Kopie hat Vorrang.
+Braucht kein `python-can`: der Treiber spricht SocketCAN direkt über
+`AF_CAN` aus der Standardbibliothek. `velib_python` nimmt er, wenn
+vorhanden, aus `ext/velib_python` im Paket, sonst aus
+`/opt/victronenergy/dbus-systemcalc-py/ext/velib_python`.
 
 ### Was ein Venus-OS-Update damit macht
 
-Bleibt erhalten:
+Bleibt erhalten: `/data/dbus-n2k-dimmer`, die Einstellungen in
+`/data/setupOptions/dbus-n2k-dimmer/config`, `/data/rc.local` und alles in
+localsettings (DeviceInstance, Kanaltyp, Kanalname, Gruppe, Energiezähler,
+in `/data/conf/settings.xml`).
 
-* `/data/dbus-n2k-dimmer` samt `config` — `/data` ist genau dafür da.
-* `/data/rc.local` mit dem Eintrag, der den Dienst wieder einhängt.
-* Alle Einstellungen in localsettings: DeviceInstance, Kanaltyp, Kanalname,
-  Gruppe, Energiezähler. Die liegen in `/data/conf/settings.xml`.
-
-Wird weggeräumt:
-
-* Der Symlink in `/opt/victronenergy/service` — ein Update ersetzt `/opt`
-  komplett. Genau deshalb steht der Eintrag in `rc.local`.
-* `/service` sowieso, das ist ein tmpfs und entsteht bei jedem Start neu.
-
-Der `rc.local`-Eintrag legt **beide** Symlinks an, und das mit Absicht:
-`/opt/victronenergy/service/…` für alle späteren Starts und `/service/…` für
-genau diesen. `/service` wird beim Booten einmalig aus
-`/opt/victronenergy/service` befüllt — läuft `rc.local` erst nach diesem
-Kopiervorgang, würde ein Eintrag allein in `/opt` den Dienst erst beim
-übernächsten Start hochbringen. Mit beiden Symlinks ist die Reihenfolge egal.
-
-Der Block ist mit `# >>> dbus-n2k-dimmer >>>` markiert und wird bei jedem
-`install.sh` ersetzt statt ein zweites Mal angehängt.
+Wird weggeräumt: der Dienst in `/opt/victronenergy/service` (ein Update
+ersetzt `/opt`) und `/service` (tmpfs). Beides spielt der Boot-Eintrag bzw.
+PackageManager beim nächsten Start wieder ein.
 
 Was ein Update trotzdem brechen kann:
 
-* **velib_python.** Der Treiber nimmt es aus
-  `/opt/victronenergy/dbus-systemcalc-py/ext/velib_python`, und dieser Pfad ist
-  Konvention, nicht Zusage. Eine eigene Kopie unter `ext/velib_python` hat
-  Vorrang und ist die sichere Variante.
+* **velib_python.** Der Pfad unter `/opt` ist Konvention, nicht Zusage. Eine
+  eigene Kopie unter `ext/velib_python` hat Vorrang.
 * **Die Switch-API selbst.** Sie ist dokumentiert und Victrons eigener
-  `dbus-shelly` benutzt dieselbe, sie wird also nicht leichtfertig geändert —
-  in v3.70 sind aber die GX-Relais auf `/SwitchableOutput` umgezogen, so etwas
-  kommt vor.
-
-Nach einem Update einmal nachsehen:
-
-```sh
-svstat /service/dbus-n2k-dimmer
-tail -20 /var/log/dbus-n2k-dimmer/current
-```
-
-Steht der Dienst nicht, hilft in aller Regel schon:
-
-```sh
-sh /data/dbus-n2k-dimmer/install.sh
-```
+  `dbus-shelly` benutzt dieselbe, in v3.70 sind aber die GX-Relais auf
+  `/SwitchableOutput` umgezogen, so etwas kommt vor.
 
 ### Deinstallation
+
+`/data/dbus-n2k-dimmer/setup uninstall` entfernt Dienst und Boot-Eintrag.
+Konfiguration und localsettings bleiben für eine spätere Neuinstallation.
+Restlos, auch Config, Logs und `/Settings/Devices/n2kdimmer_…`:
 
 ```sh
 sh /data/dbus-n2k-dimmer/uninstall.sh
 rm -rf /data/dbus-n2k-dimmer
 ```
 
-Entfernt auch die Einträge in localsettings unter
-`/Settings/Devices/n2kdimmer_…` — sonst überleben DeviceInstance, Kanaltypen
-und Energiezähler jede Neuinstallation.
-
 ### Kontrolle
 
 ```sh
 svstat /service/dbus-n2k-dimmer
-tail -F /var/log/dbus-n2k-dimmer/current
+tail -F /var/log/dbus-n2k-dimmer/current | tai64nlocal
 dbus -y | grep switch
 ```
 
 ### Wenn nichts passiert
 
-Der schnellste Weg zur echten Fehlermeldung ist der Vordergrundlauf — daemontools
-verschluckt Startfehler sonst in einer Neustartschleife:
+Der schnellste Weg zur echten Fehlermeldung ist der Vordergrundlauf, sonst
+verschluckt daemontools Startfehler in einer Neustartschleife. Vorher den
+Dienst anhalten, sonst machen zwei Instanzen gegeneinander Address Claim:
 
 ```sh
+svc -d /service/dbus-n2k-dimmer
 python3 /data/dbus-n2k-dimmer/dbus_n2k_dimmer.py --channel can8 -d
+svc -u /service/dbus-n2k-dimmer
 ```
 
-Die drei häufigsten Ursachen:
+Häufige Ursachen:
 
-* **Kein Log, kein `svstat`.** `/service` ist ein tmpfs und wird nur beim Booten
-  aus `/opt/victronenergy/service` befüllt — ein dort nachträglich angelegter
-  Symlink bewirkt bis zum Neustart nichts. `install.sh` legt deshalb beide an:
-  `/opt/victronenergy/service/…` für dauerhaft, `/service/…` für sofort.
-* **`run: not found`.** CRLF aus Windows. Der Kernel sucht dann einen Interpreter
-  namens `/bin/sh\r`. `install.sh` bereinigt das inzwischen selbst.
 * **Nur ein Kanal im GUI sichtbar.** Behoben ab Version 1.1 durch das
-  Sammelfenster. Wer eine ältere Version laufen hat, erkennt es im Log daran,
-  dass `registered ourselves on D-Bus` mitten zwischen den `Kanal … angelegt`-
-  Zeilen steht.
+  Sammelfenster. Bei älteren Versionen steht `registered ourselves on D-Bus`
+  im Log mitten zwischen den `Kanal … angelegt`-Zeilen.
 * **Falscher CAN-Port.** `ip -br link | grep can`. Auf dem Cerbo ist `can0`
-  VE.Can und `can1` BMS-Can; bei einem USB-CAN-Adapter oder einer CAN-HAT an
-  Venus OS auf dem Raspberry Pi kann die Nummer ganz anders ausfallen (`can8`
-  ist gesehen worden). Der Wert steht in `config`.
+  VE.Can und `can1` BMS-Can; bei einem USB-CAN-Adapter oder einer CAN-HAT am
+  Raspberry Pi kann die Nummer ganz anders ausfallen (`can8` ist gesehen
+  worden). Der Wert steht in der Config.
 
 ## Einstellungen
 
-Alles Konfigurierbare steht in **`config`** im Installationsverzeichnis.
-`service/run` liest die Datei ein, `install.sh` fasst sie nicht an — ein Update
-des Treibers überschreibt sie also nicht.
+Alles Konfigurierbare steht in **`/data/setupOptions/dbus-n2k-dimmer/config`**.
+`setup` legt die Datei beim ersten Install aus `config.default` an (bzw.
+übernimmt die `config` einer Altinstallation), ein Update überschreibt sie
+nicht. In venuspkg: „Edit config...“, danach startet der Dienst neu.
 
 ```sh
-vi /data/dbus-n2k-dimmer/config
+vi /data/setupOptions/dbus-n2k-dimmer/config
 svc -t /service/dbus-n2k-dimmer      # übernehmen
 ```
 
@@ -335,7 +305,7 @@ Direkt an `dbus_n2k_dimmer.py`, für den Vordergrundlauf:
 | `--session-bus` | zum Testen auf dem Session-Bus statt dem System-Bus |
 | `-d` | ausführliches Log |
 
-Dauerhaft geändert wird das in `config`.
+Dauerhaft geändert wird das in der Config (siehe oben).
 
 ## Tests
 

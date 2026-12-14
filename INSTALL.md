@@ -1,169 +1,116 @@
-# Saubere Installation auf dem Cerbo
+# Installation auf einem GX-Gerät
 
-Kurzfassung für den Neuanfang: erst alles Alte weg, dann frisch aufsetzen.
-Ersetze `<gx-ip>` durch die IP des GX-Geräts. Die CAN-Schnittstelle ist im Beispiel `can8`.
-`dbus-n2k-dimmer` ist eine Kopie des Ordners `integrations/cerbo`.
+`dbus-n2k-dimmer` ist ein Paket im SetupHelper-Format. Es braucht SetupHelper
+aber nicht: `setup` installiert auch ohne. `<gx-ip>` ist die IP des GX, die
+CAN-Schnittstelle ist im Beispiel `can8`.
 
----
+## 1. Mit venuspkg (empfohlen)
 
-## 1. Altes restlos entfernen
+venuspkg ist ein kleines Windows-Programm (github.com/djalex95/venuspkg). Es
+holt die Versionen von GitHub, spielt sie per SSH ein, legt vorher eine
+Sicherung an und rollt auf Wunsch zurück. Der GX braucht kein Internet.
 
-`uninstall.sh` liegt bei einer älteren Installation noch nicht auf dem GX —
-also erst hochladen. Auf deinem PC:
+1. Einmalig: den öffentlichen SSH-Schlüssel des PCs auf dem GX hinterlegen
+   (`/data/home/root/.ssh/authorized_keys`, überlebt Firmware-Updates) und in
+   venuspkg unter „Settings...“ den privaten Schlüssel eintragen.
+2. GX-IP eingeben oder „Find devices...“, dann „Connect / refresh“.
+3. `dbus-n2k-dimmer` auswählen, „Install / update from GitHub...“, Version
+   wählen.
 
-```powershell
-cd <pfad>\dbus-n2k-dimmer
-scp uninstall.sh root@<gx-ip>:/data/dbus-n2k-dimmer/
-```
-
-Dann auf dem GX:
-
-```sh
-ssh root@<gx-ip>
-sh /data/dbus-n2k-dimmer/uninstall.sh
-rm -rf /data/dbus-n2k-dimmer
-```
-
-Ist das Verzeichnis auf dem GX gar nicht mehr da, überspring den Upload und
-lade `uninstall.sh` stattdessen nach `/tmp`:
+Weitere Knöpfe: „Roll back...“, „Restart service“, „Show log“,
+„Edit config...“, „Uninstall“. Dasselbe geht auf der Kommandozeile:
 
 ```powershell
-scp uninstall.sh root@<gx-ip>:/tmp/
-```
-```sh
-sh /tmp/uninstall.sh
-```
-
-Es arbeitet mit festen Pfaden und funktioniert von überall aus.
-
-Das Skript hält den Dienst an, entfernt beide Symlinks, den Eintrag aus
-`/data/rc.local`, die Logdateien **und die Einträge in localsettings**.
-
-Der letzte Punkt ist der, den man leicht übersieht: DeviceInstance,
-Kanaltypen, Kanalnamen und der Energiezähler liegen unter
-`/Settings/Devices/n2kdimmer_…` und überleben sonst jede Neuinstallation —
-inklusive der `dcload:51`, die vom Versuch mit der klassischen Oberfläche
-übrig geblieben ist.
-
-Zum Kontrollieren, dass wirklich nichts mehr da ist:
-
-```sh
-dbus -y | grep -i n2k          # muss leer bleiben
-ls /opt/victronenergy/service/ | grep n2k
+python venuspkg.py status
+python venuspkg.py deploy dbus-n2k-dimmer v1.13
+python venuspkg.py rollback dbus-n2k-dimmer
 ```
 
-Dann die SSH-Sitzung beenden.
+Für die Entwicklung spielt „Install local folder“ bzw.
+`python venuspkg.py deploy dbus-n2k-dimmer --folder <pfad>` den lokalen Stand
+ein, ohne vorher zu pushen.
 
----
+## 2. Mit PackageManager
 
-## 2. Neu hochladen
+Nur wenn SetupHelper installiert ist und die klassische Oberfläche (gui-v1)
+läuft, gui-v2 hat kein PackageManager-Menü:
+Einstellungen → PackageManager → Inactive packages → new → Paketname
+`dbus-n2k-dimmer`, GitHub-User `djalex95`, Branch/Tag `latest` → Proceed,
+dann Download und Install.
 
-Auf deinem PC:
+## 3. Von Hand
+
+Auf dem PC das Archiv eines Tags holen
+(`https://github.com/djalex95/dbus-n2k-dimmer/archive/refs/tags/v1.13.tar.gz`)
+und auf den GX kopieren:
 
 ```powershell
-cd <pfad>
-scp -r dbus-n2k-dimmer root@<gx-ip>:/data/
+scp dbus-n2k-dimmer-1.13.tar.gz root@<gx-ip>:/tmp/
 ```
 
----
-
-## 3. Installieren
+Auf dem GX:
 
 ```sh
-ssh root@<gx-ip> "sh /data/dbus-n2k-dimmer/install.sh"
+cd /tmp && tar -xzf dbus-n2k-dimmer-1.13.tar.gz
+rm -rf /data/dbus-n2k-dimmer && mv dbus-n2k-dimmer-1.13 /data/dbus-n2k-dimmer
+/data/dbus-n2k-dimmer/setup install
 ```
 
-Das Skript prüft vorher, ob `dbus`, `gi` und `velib_python` vorhanden sind,
-listet die CAN-Schnittstellen auf und meldet, ob `can8` existiert und UP ist.
-Danach legt es beide Symlinks an — `/service/…` startet den Dienst sofort,
-`/opt/victronenergy/service/…` nach jedem Neustart — und trägt sich in
-`/data/rc.local` ein, damit ein Firmware-Update ihn nicht abhängt.
+## Was setup macht
 
----
+* legt `/data/setupOptions/dbus-n2k-dimmer/config` aus `config.default` an,
+  wenn es sie noch nicht gibt (eine `config` einer Altinstallation wird
+  übernommen)
+* entfernt Reste der früheren `install.sh` (Symlinks, Zeilen in `rc.local`)
+* **mit SetupHelper:** installiert den Dienst über SetupHelper;
+  PackageManager spielt ihn nach einem Venus-OS-Update wieder ein
+* **ohne SetupHelper:** kopiert `services/dbus-n2k-dimmer` nach
+  `/opt/victronenergy/service` und `/service` und trägt in `/data/rc.local`
+  einen markierten Block ein, der nach einem Venus-OS-Update `setup boot`
+  aufruft. Log: `/data/log/dbus-n2k-dimmer-setup.log`
 
-## 4. Nachsehen, ob es läuft
+## Kontrolle
 
 ```sh
-ssh root@<gx-ip>
-tail -20 /var/log/dbus-n2k-dimmer/current
+svstat /service/dbus-n2k-dimmer
+tail -n 20 /var/log/dbus-n2k-dimmer/current | tai64nlocal
 ```
 
 Erwartete Reihenfolge im Log:
 
 ```
-dbus-n2k-dimmer 1.3 laeuft auf can8
+dbus-n2k-dimmer 1.13 laeuft auf can8
 Adresse 200 beansprucht (NAME 0x…)
 Adresse 14 gefunden, sammle 8 s lang die Kanaele ein
 Dienst com.victronenergy.switch.n2k_can8_… angelegt, DeviceInstance 50
 Adresse 14: Kanal 0 angelegt (Dimmer)
-Adresse 14: Kanal 1 angelegt (Dimmer)
-Adresse 14: Kanal 2 angelegt (Dimmer)
-Adresse 14: 3 Kanaele veroeffentlicht (0, 1, 2)
+…
+Adresse 14: 4 Kanaele veroeffentlicht (0, 1, 2, 3)
 registered ourselves on D-Bus as com.victronenergy.switch.n2k_can8_…
 ```
 
-Wichtig ist die Reihenfolge am Ende: **alle drei Kanäle vor** dem
-`registered ourselves`. Steht das `registered` mittendrin, siehst du im GUI
-nur einen Kanal.
+Im GUI: **Switch-Panel** der neuen Oberfläche, je Kanal ein Regler mit
+Stromanzeige unter der Karte „Beleuchtung“.
 
-Gegenprobe auf dem D-Bus:
-
-```sh
-dbus -y | grep switch
-dbus -y com.victronenergy.switch.n2k_can8_<NAME> /SwitchableOutput/0/Dimming GetValue
-```
-
-Im GUI: **Switch-Panel** der neuen Oberfläche. Drei Regler unter der Karte
-„Beleuchtung", jeder mit Stromanzeige.
-
----
-
-## 5. Wenn nichts kommt
-
-Der Vordergrundlauf zeigt den Grund — daemontools verschluckt Startfehler
-sonst in einer Neustartschleife:
+## Deinstallieren
 
 ```sh
-svc -d /service/dbus-n2k-dimmer
-python3 /data/dbus-n2k-dimmer/dbus_n2k_dimmer.py --channel can8 -d
+/data/dbus-n2k-dimmer/setup uninstall     # Dienst weg, Config bleibt
+sh /data/dbus-n2k-dimmer/uninstall.sh     # restlos, auch localsettings
+rm -rf /data/dbus-n2k-dimmer
 ```
 
-Das `svc -d` vorher ist wichtig, sonst laufen zwei Instanzen und beide machen
-einen Address Claim gegeneinander. Zum Wiedereinschalten:
-
-```sh
-svc -u /service/dbus-n2k-dimmer
-```
-
----
-
-## Nach einem Venus-OS-Update
-
-`/data` bleibt, `/opt` wird ersetzt. `install.sh` trägt deshalb einen
-markierten Block in `/data/rc.local` ein, der beide Symlinks bei jedem Start
-neu setzt — der Dienst kommt von allein wieder hoch.
-
-Einmal kontrollieren schadet trotzdem nicht:
-
-```sh
-svstat /service/dbus-n2k-dimmer
-tail -20 /var/log/dbus-n2k-dimmer/current
-```
-
-Falls doch nicht: `sh /data/dbus-n2k-dimmer/install.sh` genügt, ohne vorher zu
-deinstallieren. Einstellungen und Kanalnamen bleiben dabei erhalten, die
-stecken in localsettings.
-
----
+`uninstall.sh` entfernt auch die Einträge unter
+`/Settings/Devices/n2kdimmer_…` (DeviceInstance, Kanaltypen, Kanalnamen,
+Energiezähler), die sonst jede Neuinstallation überleben.
 
 ## Befehle zum Nachschlagen
 
 | Zweck | Befehl |
 |---|---|
 | Status | `svstat /service/dbus-n2k-dimmer` |
-| Log mitlesen | `tail -F /var/log/dbus-n2k-dimmer/current` |
+| Log mitlesen | `tail -F /var/log/dbus-n2k-dimmer/current \| tai64nlocal` |
 | Neu starten | `svc -t /service/dbus-n2k-dimmer` |
-| Anhalten | `svc -d /service/dbus-n2k-dimmer` |
-| Wieder starten | `svc -u /service/dbus-n2k-dimmer` |
-| Einstellungen | `/data/dbus-n2k-dimmer/config` |
-| Deinstallieren | `sh /data/dbus-n2k-dimmer/uninstall.sh` |
+| Anhalten / starten | `svc -d …` / `svc -u /service/dbus-n2k-dimmer` |
+| Einstellungen | `/data/setupOptions/dbus-n2k-dimmer/config` |
+| Vordergrundlauf | `svc -d …`, dann `python3 /data/dbus-n2k-dimmer/dbus_n2k_dimmer.py --channel can8 -d` |

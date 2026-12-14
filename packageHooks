@@ -1,0 +1,13 @@
+# Package specific steps, sourced by setup (bash). Only hints, never fails.
+
+postInstall ()
+{
+    local CHANNEL=can0
+    [ -f "$pkConfigFile" ] && . "$pkConfigFile"
+    if ! ip -br link 2> /dev/null | grep -q "^$CHANNEL "; then
+        echo "$pkName: WARNING: CAN interface $CHANNEL not found, set CHANNEL in $pkConfigFile"
+        echo "$pkName:   available: $(ip -br link 2> /dev/null | awk '/can/ {printf "%s ", $1}')"
+    elif ! ip -br link 2> /dev/null | grep "^$CHANNEL " | grep -qi " UP "; then
+        echo "$pkName: WARNING: CAN interface $CHANNEL is not up"
+    fi
+}

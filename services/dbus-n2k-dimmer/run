@@ -7,8 +7,10 @@ exec 2>&1
 DIR=/data/dbus-n2k-dimmer
 
 # --- Voreinstellungen -------------------------------------------------
-# Nicht hier aendern, sondern in $DIR/config - die Datei ueberlebt ein
-# Update des Treibers.
+# Nicht hier aendern, sondern in /data/setupOptions/dbus-n2k-dimmer/config.
+# Ein Paket-Update ersetzt /data/dbus-n2k-dimmer komplett, setupOptions
+# bleibt stehen. setup legt die Datei beim ersten Install aus
+# config.default an.
 #
 # Welche CAN-Schnittstellen es gibt:  ip -br link | grep can
 CHANNEL=can0
@@ -26,7 +28,13 @@ SERVICE_CLASS=switch
 # Zusaetzliche Argumente, z. B. "--only 14" oder "-d" fuer mehr Log.
 EXTRA=""
 
-[ -f "$DIR/config" ] && . "$DIR/config"
+CONFIG=/data/setupOptions/dbus-n2k-dimmer/config
+if [ -f "$CONFIG" ]; then
+    . "$CONFIG"
+elif [ -f "$DIR/config" ]; then
+    # Altinstallation ohne SetupHelper
+    . "$DIR/config"
+fi
 
 exec /usr/bin/python3 "$DIR/dbus_n2k_dimmer.py" \
         --channel "$CHANNEL" \
