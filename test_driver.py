@@ -899,6 +899,29 @@ eq(svc["/Settings/HardwareTripCurrent"], 6.0, "HW-Schwelle aus dem Knoten")
 feed_fast(n2k.PGN_PROPRIETARY_FAST, reply, 2)
 eq(len(node._cfg_pending), 3, "Antwort ohne passende Anfrage ignoriert (GET_HW_TRIP, GET_NAME, GET_START offen)")
 
+# SwitchMode disables hardware independently of platform visibility.
+modepath = "/SwitchableOutput/0/Settings/SwitchMode"
+showpath = "/SwitchableOutput/0/Settings/ShowUIControl"
+eq(svc[modepath], 2, "Schalten aktiv")
+eq(svc.gui_write(modepath, 1), 2, "Dauer-Ein nicht unterstützt")
+oldfw = node.firmware
+node.firmware = "0.3.5-dev"
+for mode in (0, 2):
+    d.iface.sock.sent = []
+    eq(svc.gui_write(modepath, mode), 0, "Schaltmodus schreiben")
+    req = fp_sent(n2k.PGN_PROPRIETARY_FAST)[-1]
+    expected = drv.CFG_ON_OFF | (drv.CFG_ENABLED if mode else 0)
+    eq(struct.unpack_from("<BHH", req, 6), (expected, 65535, 3000), "nur Freigabe ändern")
+    res = bytearray(req[:6])
+    res[3] = 0x85
+    res += bytes([0, expected]) + struct.pack("<HHH", 500, 3000, 6000)
+    feed_fast(n2k.PGN_PROPRIETARY_FAST, res, 3 + mode)
+    eq(svc[showpath], 1 if mode else 0, "Anzeige nach Bestätigung")
+    if mode == 0:
+        eq(svc.gui_write("/SwitchableOutput/0/State", 1), 2, "gesperrt")
+        eq(svc.gui_write(showpath, 1), 2, "keine Anzeige bei deaktiviertem Kanal")
+node.firmware = oldfw
+
 # Im GUI auf Dimmer: SET_CONFIG ohne ON_OFF, Rest unveraendert
 d.iface.sock.sent = []
 eq(svc.gui_write("/SwitchableOutput/0/Settings/Type", 2), 0, "Typ geht an den Knoten")

@@ -373,10 +373,16 @@ beschrieben. Der Treiber erkennt solche Knoten derzeit an Modell und
 Softwareversion (`_private_supported()` im Treiber). Nicht mit einem standardisierten NMEA-Reset
 oder einem funktionierenden Update-Bootloader verwechseln.
 
+## Kanäle deaktivieren ab Treiber 1.14
+
+Bei CAN LED Dimmer 0.2.x und 0.3.x nach dem ersten Konfigurationsabruf in den Kanaleinstellungen **Schaltmodus → Deaktiviert** wählen. Das schaltet den Ausgang aus und sperrt ihn im Gerät. Nach Bestätigung verschwindet er aus der Beleuchtungsübersicht. **Schalten** aktiviert ihn wieder. **Dauerhaft ein** wird vom GX angeboten, vom Treiber aber abgelehnt.
+
+Die Einstellung „Bedienelemente anzeigen“ regelt nur die Sichtbarkeit lokal und auf VRM. Bei deaktiviertem Kanal erzwingt der Treiber unsichtbar und stellt bei Aktivierung die vorherige Auswahl wieder her. Änderungen aus der BLE-App werden bei der nächsten Abfrage übernommen (normalerweise innerhalb von fünf Sekunden). Ohne bestätigte Konfiguration bleibt der Schaltmodus nicht verfügbar.
+
 ## Optional: Kanalkonfiguration im Knoten (Treiber 1.7)
 
-Beim CAN LED Dimmer (Firmware 0.2.x) fuehrt der Knoten Kanalfunktion und
-Ausloesestroeme. Der Treiber liest sie alle 30 s (Schema 1, Op 4 und 6 auf PGN
+Beim CAN LED Dimmer (Firmware 0.2.x und 0.3.x) fuehrt der Knoten Kanalfunktion und
+Ausloesestroeme. Der Treiber liest sie alle 5 s und die übrigen Einstellungen alle 30 s (Schema 1, Op 4 und 6 auf PGN
 126720) und schreibt Aenderungen aus dem GUI in den Knoten (Op 5 und 7):
 
 * `/SwitchableOutput/<cid>/Settings/Type`: 1 Ein/Aus, 2 Dimmer (Flag ON_OFF im Knoten).

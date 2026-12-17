@@ -63,7 +63,7 @@ import n2k_can as n2k                                   # noqa: E402
 
 log = logging.getLogger("dbus-n2k-dimmer")
 
-VERSION = "1.13"
+VERSION = "1.14"
 
 # 0xC069 ist die Product ID, die Venus OS fuer virtuelle Switch-Geraete
 # benutzt (Node-RED virtual device table). Fuer einen Fremdtreiber ohne
@@ -217,6 +217,8 @@ class DimmerNode(object):
         self._name_poll_at = time.monotonic()  # 126998 kam schon beim Sammeln
         self._config = {}               # connection id -> {flags, low, trip, hw} aus dem Knoten
         self._hw_trip = None            # Hardware-Ausloesestrom in mA
+        self._channel_poll_at = 0.0
+        self._switch_pending = set()
         self._cfg_pending = {}          # (op, cid) -> (seq, gesendet)
         self._node_names = {}           # connection id -> Name im Knoten (nur Firmware mit Op 8/9)
         self._start_state = None        # STARTUP_RESTORE/STARTUP_OFF aus dem Knoten (Op 10)
@@ -470,6 +472,9 @@ class DimmerNode(object):
         # sind Standardpfade, die gui-v2 (ab 1.3) auf der Kanalseite zeigt:
         # DimMode 0 aus (Ein/Aus), 1 linear, 2 optisch (CIE 1931);
         # FuseRating in A (gui-v2 zeigt nur ganze Ampere).
+        # GX switch mode: disabled (0), permanent on (1, unsupported), switching (2).
+        s.add_path(p + "Settings/SwitchMode", None, writeable=True,
+                   onchangecallback=self._on_switch_mode)
         s.add_path(p + "Settings/DimMode", None, writeable=True,
                    gettextcallback=lambda _p, v: DIM_MODE_TEXT.get(v, "-"),
                    onchangecallback=self._on_config_write)
@@ -709,6 +714,8 @@ class DimmerNode(object):
             cid = int(parts[1])
         except (IndexError, ValueError):
             return False
+        if cid in self._switch_pending or self._disabled(cid):
+            return False
         what = parts[2]
 
         ch = self.channels.get(cid)
@@ -752,7 +759,7 @@ class DimmerNode(object):
         return ok
 
     def _private_supported(self):
-        return self.product_name == "CAN LED Dimmer" and self.firmware.startswith("0.2.")
+        return self.product_name == "CAN LED Dimmer" and self.firmware.startswith(("0.2.", "0.3."))
 
     def _send_private(self, cid, op):
         if not self._private_supported() or not self.iface.claimed or cid not in self.channels:
@@ -786,7 +793,45 @@ class DimmerNode(object):
         return cfg is not None and bool(cfg["flags"] & CFG_ON_OFF)
 
     def _send_set_config(self, cid, flags, low, trip):
-        return self._send_config(OP_SET_CONFIG, cid, struct.pack("<BHH", flags, low, trip))
+        if cid in self._switch_pending:
+            return False
+        # Modern firmware accepts a keep-value marker. Never replay a stale
+        # per-channel level over a more recent global change made via BLE.
+        try:
+            version = tuple(int(v) for v in self.firmware.split("-")[0].split("."))
+            if (version[:2] == (0, 2) and version >= (0, 2, 6)) or version >= (0, 3, 5):
+                low = 0xffff
+        except ValueError:
+            pass
+        sent = self._send_config(OP_SET_CONFIG, cid, struct.pack("<BHH", flags, low, trip))
+        if sent:
+            self._cfg_pending.pop((OP_GET_CONFIG, cid), None)
+        return sent
+
+    def _disabled(self, cid):
+        cfg = self._config.get(cid)
+        return cfg is not None and not (cfg["flags"] & CFG_ENABLED)
+
+    def _sync_switch(self, cid):
+        if self.service is None or cid not in self.channels or cid not in self._config:
+            return
+        p = "/SwitchableOutput/%d/Settings/" % cid
+        disabled = self._disabled(cid)
+        if disabled:
+            self._pending.pop(cid, None)
+        self.service[p + "SwitchMode"] = 0 if disabled else 2
+        self.service[p + "ShowUIControl"] = 0 if disabled else int(self._setting("show_%d" % cid, 1))
+
+    def _on_switch_mode(self, path, value):
+        cid = int(path.strip("/").split("/")[1])
+        cfg = self._config.get(cid)
+        if cfg is None or value not in (0, 2) or (OP_SET_CONFIG, cid) in self._cfg_pending:
+            return False
+        flags = cfg["flags"] | CFG_ENABLED if value == 2 else cfg["flags"] & ~CFG_ENABLED
+        if not self._send_set_config(cid, flags, cfg["low"], cfg["trip"]):
+            return False
+        self._switch_pending.add(cid)
+        return True
 
     def _on_config_write(self, path, value):
         try:
@@ -875,12 +920,18 @@ class DimmerNode(object):
         if not payload[3] & 0x80 or not pending or payload[5] != pending[0]:
             return
         self._cfg_pending.pop(key)
+        if op == OP_SET_CONFIG:
+            self._switch_pending.discard(cid)
+            if len(payload) < 14:
+                self._sync_switch(cid)
+                self._cfg_poll_at = 0.0
         if payload[6] != 0:
             log.info("Adresse %d: Konfiguration Op %d Kanal %d abgelehnt (%d)",
                      self.src, op, cid, payload[6])
         if op <= OP_SET_CONFIG and len(payload) >= 14:
             flags, low, trip, hw = struct.unpack_from("<BHHH", payload, 7)
             self._config[cid] = {"flags": flags, "low": low, "trip": trip, "hw": hw}
+            self._sync_switch(cid)
             self._apply_hw_trip(hw)
             if self.service is None or cid not in self.channels:
                 return
@@ -921,14 +972,23 @@ class DimmerNode(object):
         for key, (seq, started) in list(self._cfg_pending.items()):
             if now - started >= 3.0:
                 self._cfg_pending.pop(key)
+                if key[0] == OP_SET_CONFIG:
+                    self._switch_pending.discard(key[1])
+                    self._sync_switch(key[1])
                 # Abgelehnt oder verloren: Anzeige wieder auf den Stand des Knotens.
                 self._cfg_poll_at = 0.0
-        if not self._private_supported() or not self.iface.claimed or \
-                now - self._cfg_poll_at < CONFIG_POLL_SECONDS:
+        if not self._private_supported() or not self.iface.claimed:
+            return
+        full_poll = now - self._cfg_poll_at >= CONFIG_POLL_SECONDS
+        if full_poll or now - self._channel_poll_at >= 5.0:
+            self._channel_poll_at = now
+            for cid in sorted(self.channels):
+                if (OP_SET_CONFIG, cid) not in self._cfg_pending and (OP_GET_CONFIG, cid) not in self._cfg_pending:
+                    self._send_config(OP_GET_CONFIG, cid)
+        if not full_poll:
             return
         self._cfg_poll_at = now
         for cid in sorted(self.channels):
-            self._send_config(OP_GET_CONFIG, cid)
             self._send_config(OP_GET_NAME, cid)
         self._send_config(OP_GET_HW_TRIP, 0)
         self._send_config(OP_GET_START, 0)
@@ -999,6 +1059,8 @@ class DimmerNode(object):
         if path.endswith("/Settings/CustomName") and self._private_supported() and \
                 int(path.strip("/").split("/")[1]) in self._node_names:
             return self._on_node_name_write(path, value)
+        if path.endswith("/Settings/ShowUIControl") and self._disabled(int(path.split("/")[2])):
+            return False
         key = self._skeys.get(path)
         if key:
             self._store(key, value)

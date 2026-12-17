@@ -22,7 +22,7 @@ Weitere Knöpfe: „Roll back...“, „Restart service“, „Show log“,
 
 ```powershell
 python venuspkg.py status
-python venuspkg.py deploy dbus-n2k-dimmer v1.13
+python venuspkg.py deploy dbus-n2k-dimmer v1.14
 python venuspkg.py rollback dbus-n2k-dimmer
 ```
 
@@ -41,18 +41,18 @@ dann Download und Install.
 ## 3. Von Hand
 
 Auf dem PC das Archiv eines Tags holen
-(`https://github.com/djalex95/dbus-n2k-dimmer/archive/refs/tags/v1.13.tar.gz`)
+(`https://github.com/djalex95/dbus-n2k-dimmer/archive/refs/tags/v1.14.tar.gz`)
 und auf den GX kopieren:
 
 ```powershell
-scp dbus-n2k-dimmer-1.13.tar.gz root@<gx-ip>:/tmp/
+scp dbus-n2k-dimmer-1.14.tar.gz root@<gx-ip>:/tmp/
 ```
 
 Auf dem GX:
 
 ```sh
-cd /tmp && tar -xzf dbus-n2k-dimmer-1.13.tar.gz
-rm -rf /data/dbus-n2k-dimmer && mv dbus-n2k-dimmer-1.13 /data/dbus-n2k-dimmer
+cd /tmp && tar -xzf dbus-n2k-dimmer-1.14.tar.gz
+rm -rf /data/dbus-n2k-dimmer && mv dbus-n2k-dimmer-1.14 /data/dbus-n2k-dimmer
 /data/dbus-n2k-dimmer/setup install
 ```
 
@@ -79,7 +79,7 @@ tail -n 20 /var/log/dbus-n2k-dimmer/current | tai64nlocal
 Erwartete Reihenfolge im Log:
 
 ```
-dbus-n2k-dimmer 1.13 laeuft auf can8
+dbus-n2k-dimmer 1.14 laeuft auf can8
 Adresse 200 beansprucht (NAME 0x…)
 Adresse 14 gefunden, sammle 8 s lang die Kanaele ein
 Dienst com.victronenergy.switch.n2k_can8_… angelegt, DeviceInstance 50
