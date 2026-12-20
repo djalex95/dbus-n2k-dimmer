@@ -812,6 +812,35 @@ eq(svc.gui_write("/SwitchableOutput/0/Dimming", 50), 2, "Dimmwert fuer Relais ab
 eq(svc.gui_write("/SwitchableOutput/0/Settings/Type", 2), 2, "Relais kann kein PWM-Typ werden")
 eq(drv.parse_relay_channel("C03C8C00FF400001:2"), (0xC03C8C00FF400001, 2), "NAME/Kanal Parser")
 
+section("Automatic relay identification and shared start option")
+d = build_driver()
+bring_up_node(d, (0, 1, 2, 3))
+node = d.nodes[NODE_NAME]
+svc = node.service
+node.on_product_information(dict(model_id="CAN Relay", product_code=2001))
+check(not node.relay_board, "wrong product code")
+node.on_product_information(dict(model_id="CAN LED Dimmer", product_code=2002))
+check(not node.relay_board, "wrong model")
+node.on_product_information(dict(model_id="CAN Relay", product_code=2002))
+check(node.relay_board, "relay identified without serial override")
+for cid in range(4):
+    p = "/SwitchableOutput/%d/" % cid
+    eq(svc[p+"Settings/Type"], 1, "late relay detection")
+    eq(svc[p+"Settings/ValidTypes"], 2, "toggle only")
+    eq(svc.gui_write(p+"Dimming", 55), 2, "no PWM via GX")
+node._config_tick(1000)
+eq(set(node._cfg_pending), {(10, 0)}, "only request start")
+def relay_reply(op, off):
+    seq = node._cfg_pending[(op, 0)][0]
+    node.on_config_reply(bytes([250,159,1,128+op,0,seq,0,off]))
+relay_reply(10,1)
+eq(svc[p+"Settings/StartupState"],0,"start off")
+eq(svc.gui_write(p+"Settings/StartupState",-1),0,"set last")
+relay_reply(11,0)
+eq(svc["/SwitchableOutput/0/Settings/StartupState"],-1,"shared last")
+eq(svc.gui_write(p+"Settings/CustomName","Pumpe"),0,"GX channel label")
+check(not node._send_config(drv.OP_GET_CONFIG,0), "no dimmer config commands")
+
 section("Firmware fault reset")
 d = build_driver()
 feed(d, n2k.PGN_ISO_ADDRESS_CLAIM, 14, CLAIM, prio=6)

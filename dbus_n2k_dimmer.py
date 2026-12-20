@@ -63,7 +63,7 @@ import n2k_can as n2k                                   # noqa: E402
 
 log = logging.getLogger("dbus-n2k-dimmer")
 
-VERSION = "1.14"
+VERSION = "1.15-dev"
 
 # 0xC069 ist die Product ID, die Venus OS fuer virtuelle Switch-Geraete
 # benutzt (Node-RED virtual device table). Fuer einen Fremdtreiber ohne
@@ -224,6 +224,7 @@ class DimmerNode(object):
         self._start_state = None        # STARTUP_RESTORE/STARTUP_OFF aus dem Knoten (Op 10)
         self._cfg_poll_at = 0.0
         self._pending = {}              # was wir gerade befohlen haben
+        self.relay_board = False
         self.product_name = "NMEA 2000 Dimmer"
         self.firmware = "?"
         self.serial = "%06X" % (name64 & 0x1FFFFF)
@@ -417,7 +418,7 @@ class DimmerNode(object):
     # -- Kanaele ---------------------------------------------------------
     def _is_relay(self, cid):
         # Explicit hardware capability: N/A PWM alone is not proof of a relay.
-        return (self.name64, cid) in getattr(self.args, "relay_channel", [])
+        return self.relay_board or (self.name64, cid) in getattr(self.args, "relay_channel", [])
 
     def ensure_channel(self, cid):
         if cid in self.channels:
@@ -669,6 +670,17 @@ class DimmerNode(object):
             self._store("energy", round(self.energy_kwh, 4))
 
     def on_product_information(self, d):
+        # PGN 126996 can arrive after the initial channel discovery.
+        if (not self.relay_board and self._vendor() == 0x9ffa and
+                d.get("product_code") == 2002 and d.get("model_id") == "CAN Relay"):
+            self.relay_board = True
+            self._cfg_poll_at = 0.0
+            if self.service is not None:
+                for cid, channel in self.channels.items():
+                    channel["type"] = OUTPUT_TYPE_TOGGLE
+                    path = "/SwitchableOutput/%d/Settings/" % cid
+                    self.service[path + "Type"] = OUTPUT_TYPE_TOGGLE
+                    self.service[path + "ValidTypes"] = 1 << OUTPUT_TYPE_TOGGLE
         self.product_name = d.get("model_id") or self.product_name
         self.firmware = d.get("sw_version") or self.firmware
         self.serial = d.get("serial") or self.serial
@@ -776,8 +788,13 @@ class DimmerNode(object):
     def _vendor(self):
         return ((self.name64 >> 21) & 2047) | 0x1800 | (((self.name64 >> 60) & 7) << 13)
 
+    def _supports_config(self, op):
+        if self.relay_board:
+            return op in (OP_GET_START, OP_SET_START)
+        return self._private_supported()
+
     def _send_config(self, op, cid, args=b""):
-        if not self._private_supported() or not self.iface.claimed:
+        if not self._supports_config(op) or not self.iface.claimed:
             return False
         self._private_seq = (self._private_seq + 1) & 255
         payload = self._vendor().to_bytes(2, "little") + \
@@ -910,7 +927,7 @@ class DimmerNode(object):
 
     def on_config_reply(self, payload):
         """Antwort auf Op 4..7: Werte des Knotens ins GUI, auch nach Ablehnung."""
-        if len(payload) < 7 or not self._private_supported():
+        if len(payload) < 7 or not self._supports_config(payload[3] & 0x7F):
             return
         if int.from_bytes(payload[:2], "little") != self._vendor() or payload[2] != 1:
             return
@@ -977,6 +994,12 @@ class DimmerNode(object):
                     self._sync_switch(key[1])
                 # Abgelehnt oder verloren: Anzeige wieder auf den Stand des Knotens.
                 self._cfg_poll_at = 0.0
+        if self.relay_board:
+            if (self.iface.claimed and not self._cfg_pending and
+                    (not self._cfg_poll_at or now - self._cfg_poll_at >= CONFIG_POLL_SECONDS)):
+                if self._send_config(OP_GET_START, 0):
+                    self._cfg_poll_at = now
+            return
         if not self._private_supported() or not self.iface.claimed:
             return
         full_poll = now - self._cfg_poll_at >= CONFIG_POLL_SECONDS

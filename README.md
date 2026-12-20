@@ -1,5 +1,17 @@
 # dbus-n2k-dimmer
 
+## CAN Relay 2002 ab 1.15-dev
+
+Der Treiber erkennt die vier Ein/Aus-Ausgänge über die NMEA-Produktinformation
+(CAN Relay, Produkt 2002, Hersteller 2042, Marine). Für diese Geräte entfallen
+die manuellen --relay-channel-Einträge. Für andere Geräte bleiben sie verfügbar.
+Ein fehlender PWM-Wert allein entscheidet nicht über den Relaistyp.
+
+Kanalnamen werden bei dieser Karte auf dem GX unter Settings/CustomName gespeichert.
+Settings/StartupState schaltet über CAN zwischen Aus (0) und letztem Wert (-1)
+für alle vier Ausgänge gemeinsam. Diese Option erscheint erst nach der Antwort
+des Geräts. Spulen-PWM ist eine interne Prüfstandsfunktion und am GX nicht einstellbar.
+
 Bringt NMEA-2000-Lastregler (PGN 127500) als `com.victronenergy.switch` auf
 den D-Bus eines GX-Geräts. Danach erscheinen sie in Venus OS unter
 **Switches** — mit Ein/Aus und Dimmregler.
