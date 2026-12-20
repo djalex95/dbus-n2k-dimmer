@@ -182,9 +182,13 @@ def service_bus(system=True):
     Fuer localsettings gilt das nicht - SettingsDevice liest nur und
     exportiert nichts. Das darf auf der gemeinsamen Verbindung bleiben.
     """
-    return dbus.bus.BusConnection(
+    bus = dbus.bus.BusConnection(
         dbus.bus.BusConnection.TYPE_SYSTEM if system
         else dbus.bus.BusConnection.TYPE_SESSION)
+    # Node removal closes this private connection deliberately. With the
+    # dbus-python default, GLib would terminate the entire driver on close.
+    bus.set_exit_on_disconnect(False)
+    return bus
 
 
 def close_bus(bus):

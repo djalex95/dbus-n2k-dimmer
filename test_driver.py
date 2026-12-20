@@ -60,6 +60,10 @@ class FakeBus(object):
         self.tag = tag
         self.paths = set()
         self.closed = False
+        self.exit_on_disconnect = True
+
+    def set_exit_on_disconnect(self, enabled):
+        self.exit_on_disconnect = enabled
 
     def export(self, path):
         if path in self.paths:
@@ -786,6 +790,11 @@ knoten = list(d.nodes.values())
 bus_vorher = knoten[0].service.bus if knoten and knoten[0].service else None
 if knoten:
     knoten[0].destroy()
+check(bus_vorher.closed and not bus_vorher.exit_on_disconnect,
+      "Lokales Schliessen beendet den Treiber nicht")
+check(_shared_bus().exit_on_disconnect, "Systemverbindung behaelt den Standard")
+check(not knoten[1].service.bus.closed and knoten[1].service.is_registered,
+      "Der zweite Knoten bleibt nach Abmeldung des ersten erreichbar")
 check(bus_vorher is not None and bus_vorher.closed,
       "Verbindung wird beim Abmelden geschlossen")
 
