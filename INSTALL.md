@@ -22,7 +22,7 @@ Weitere Knöpfe: „Roll back...“, „Restart service“, „Show log“,
 
 ```powershell
 python venuspkg.py status
-python venuspkg.py deploy dbus-n2k-dimmer v1.14
+python venuspkg.py deploy dbus-n2k-dimmer v1.15
 python venuspkg.py rollback dbus-n2k-dimmer
 ```
 
@@ -41,7 +41,7 @@ dann Download und Install.
 ## 3. Von Hand
 
 Auf dem PC das Archiv eines Tags holen
-(`https://github.com/djalex95/dbus-n2k-dimmer/archive/refs/tags/v1.14.tar.gz`)
+(`https://github.com/djalex95/dbus-n2k-dimmer/archive/refs/tags/v1.15.tar.gz`)
 und auf den GX kopieren:
 
 ```powershell

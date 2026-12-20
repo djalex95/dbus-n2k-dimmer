@@ -1,6 +1,6 @@
 # dbus-n2k-dimmer
 
-## CAN Relay 2002 ab 1.15-dev
+## CAN Relay 2002 ab 1.15
 
 Der Treiber erkennt die vier Ein/Aus-Ausgänge über die NMEA-Produktinformation
 (CAN Relay, Produkt 2002, Hersteller 2042, Marine). Für diese Geräte entfallen
