@@ -1,5 +1,15 @@
 # dbus-n2k-dimmer
 
+## Dimmer-Diagnose
+
+Ab Treiber 1.18-dev in der neuen Remote Console unter **Geräte → LED-Dimmer-BBD99480 → Eingänge** (bei umbenannten Geräten den eigenen Namen auswählen). Nach einem Treiberwechsel die Geräteliste bei Bedarf neu laden. Die Übersicht zeigt MCU-Temperatur, Maximum seit Start, aktive Fehler, letzten Fehler mit E-Code, Bluetooth-Zustand und Resetgrund. „Keine“ bedeutet aktuell fehlerfrei, „Keiner“ bedeutet kein Ereignis seit Start. Bei ausbleibenden Daten erlöschen die Werte.
+
+Die sechs schreibgeschützten `/GenericInput/0..5` verwenden die [Eingangsliste der GUI v2 1.3.22](https://github.com/victronenergy/gui-v2/blob/v1.3.22/pages/settings/devicelist/iochannel/GenericInputListDelegate.qml). Temperaturwerte nutzen die Einheit `/Temperature`, Textwerte diskrete Zustände mit `Settings/Labels`. Die Eingänge sind im Schalterpanel ausgeblendet. Keine zusätzliche Geräteinstanz, keine Änderung am GX-System. Die klassische GUI wurde nicht erweitert.
+
+Für CAN LED Dimmer 0.3.8-dev fragt der Treiber alle drei Sekunden über PGN 126720, Schema 1, Op 12 die [Gerätediagnose](../LED_DIMMER_FW/docs/REV061_DIAGNOSE.md) ab. Zusätzliche Verlaufsseiten werden bei Änderungen geladen. Nach zehn Sekunden ohne vollständige Grunddaten erlöschen die Werte. Ältere Dimmer und die Relaiskarte erhalten keine Diagnoseabfragen.
+
+Seit 1.17-dev veröffentlicht der Hauptdienst nur lesbare Pfade unter `/Diagnostics/`. `McuTemperature` und `MaxMcuTemperature` enthalten °C, `ReferenceVoltage`, `InputA` und `InputB` Volt, `MeasurementAge` und `Uptime` Sekunden. Dazu kommen `ActiveErrors`, `ActiveMask`, `ResetReason`, `ResetFlags`, `BleState`, `BleStarts`, `EventCount`, `LastError`, `LastErrorCode`, `LastErrorRaw`, `LastErrorChannel`, `LastErrorUptime`, `LastErrorCount`, `LastErrorTemperature` und `History`. Die Temperatur ist auch in den Entwickleroptionen der Handy-App sichtbar.
+
 ## CAN Relay 2002 ab 1.15
 
 Der Treiber erkennt die vier Ein/Aus-Ausgänge über die NMEA-Produktinformation
@@ -155,8 +165,21 @@ ist der Bereich 65280–65535 da. Die ersten zwei Bytes tragen wie vorgeschriebe
 Manufacturer Code und Industry Group; Frames mit fremdem Code werden verworfen,
 statt sie fehlzudeuten.
 
-Solange kein Messwert hereinkommt, bleiben die Pfade leer — statt eine Null
-anzuzeigen, die es so nicht gibt.
+Ab Treiber 1.16-dev setzt ein CAN-Wert von `0xFFFF` den betroffenen D-Bus-Wert
+sofort auf „nicht verfügbar“. Strom und Spannung sind unabhängig. Bei sehr
+kurzen PWM-Pulsen kann daher die Spannung sichtbar bleiben, während der Strom
+unbekannt ist. Ein gemeldeter Strom von 0 A bleibt gültig. Bleibt PGN 65280
+für einen Kanal fünf Sekunden aus, verfallen beide Werte dieses Kanals. Die
+nächste Messung aktualisiert sie automatisch.
+
+Für `dcload` und `both` erscheint die Stromsumme erst, wenn alle registrierten
+Kanäle gültige Stromwerte haben. Die Leistung ist die Summe der einzelnen
+Kanalprodukte aus Strom und zugehöriger Spannung. Fehlt bei fließendem Strom
+die Spannung, bleibt die Leistung unbekannt. Der Energiezähler pausiert bei
+unbekannter Leistung und holt Messlücken nicht nach. Das einzelne Feld
+`/Dc/0/Voltage` zeigt die Spannung des Kanals mit dem höchsten gemessenen
+Strom, bei Gleichstand die der kleinsten Kanalnummer. Die Spannungen beider
+Eingänge sind getrennt an den jeweiligen Kanälen ablesbar.
 
 ## Eine eigene D-Bus-Verbindung je Dienst
 
@@ -384,6 +407,28 @@ Das Wire-Format ist in der Firmware-Dokumentation des jeweiligen Geraets
 beschrieben. Der Treiber erkennt solche Knoten derzeit an Modell und
 Softwareversion (`_private_supported()` im Treiber). Nicht mit einem standardisierten NMEA-Reset
 oder einem funktionierenden Update-Bootloader verwechseln.
+
+## Schutz und Komfort (Firmware ab 0.3.13)
+
+Der Treiber liest den Datensatz alle 30 s über PGN 126720, Schema 1, Op 13 und schreibt ihn mit Op 14. Bei älterer Firmware bleiben die Pfade leer und lehnen Schreiben ab. Vor jedem Schreiben liest er den aktuellen Stand, damit Änderungen aus der Handy-App erhalten bleiben. Lehnt der Dimmer ab oder antwortet er nicht, erscheint wieder dessen Wert.
+
+**Die Standardoberfläche zeigt diese Pfade nicht an.** Nutzbar sind sie über D-Bus, etwa mit Node-RED oder `dbus -y`. Zur Bedienung ist die Handy-App vorgesehen. Aktiver Schutz erscheint in der Remote Console unter Eingänge bei „Aktive Fehler“ und „Letzter Fehler“.
+
+| Pfad | Bedeutung | Bereich |
+|---|---|---|
+| `/Settings/Protection/TemperatureReduce` | Helligkeit begrenzen ab, °C Chiptemperatur | 50 bis Abschaltung − 5 |
+| `/Settings/Protection/TemperatureOff` | Abschalten ab, °C | 60–100 |
+| `/Settings/Protection/UndervoltageK1K2`, `UndervoltageK3K4` | Unterspannung, V | 0 = aus, 8–25 |
+| `/Settings/Protection/UndervoltageDelay` | Verzögerung, s | 1–255 |
+| `/Settings/Comfort/FadeOn`, `FadeOff` | sanftes Schalten, s | 0–10 |
+| `/Settings/Comfort/RampTime` | Dimmen beim Halten von 0 auf 100 %, s | 1–20 |
+| `/Settings/Comfort/HoldTime`, `DoubleClickTime` | Tasterzeiten, s | 0,3–2 und 0,2–1 |
+| `/Settings/Button/<1..4>/Outputs` | Kanalmaske, Bit 0 = K1 | 0–15 |
+| `/Settings/Button/<1..4>/DoubleClick` | 0 volle Helligkeit, 1 ohne, 2 alle aus, 3 alle ein/aus | 0–3 |
+| `/Settings/Button/<1..4>/Latching` | 1 = Schalter statt Taster | 0–1 |
+| `/SwitchableOutput/<cid>/Settings/OffTimer` | Ausschaltzeit, min | 0 = aus, bis 1440 |
+
+`Faults` je Kanal enthält zusätzlich 8 Übertemperatur und 16 Unterspannung.
 
 ## Kanäle deaktivieren ab Treiber 1.14
 

@@ -63,7 +63,7 @@ import n2k_can as n2k                                   # noqa: E402
 
 log = logging.getLogger("dbus-n2k-dimmer")
 
-VERSION = "1.15"
+VERSION = "1.18-dev"
 
 # 0xC069 ist die Product ID, die Venus OS fuer virtuelle Switch-Geraete
 # benutzt (Node-RED virtual device table). Fuer einen Fremdtreiber ohne
@@ -89,6 +89,7 @@ VALID_TYPES = (1 << OUTPUT_TYPE_TOGGLE) | (1 << OUTPUT_TYPE_DIMMABLE)
 # Ein Knoten gilt als weg, wenn er so lange kein 127500 mehr geschickt
 # hat. Der Referenzknoten sendet alle 4 s, der Maretron CLMD16 alle 1,5 s.
 NODE_TIMEOUT = 30.0
+MEASUREMENT_TIMEOUT = 5.0  # PGN 65280 kommt beim Dimmer je Kanal einmal pro Sekunde
 NAME_POLL_SECONDS = 30.0   # 126998 nachfragen, Name kann sich am Knoten aendern
 CONFIG_POLL_SECONDS = 30.0 # Kanalkonfiguration nachfragen (Schema 1, Op 4/6)
 
@@ -101,6 +102,81 @@ OP_GET_CONFIG, OP_SET_CONFIG, OP_GET_HW_TRIP, OP_SET_HW_TRIP = 4, 5, 6, 7
 # dort nur noch Anzeige (hoechster Kanalwert + 1 A), SET_HW_TRIP lehnt ab.
 OP_GET_NAME, OP_SET_NAME, OP_GET_START, OP_SET_START = 8, 9, 10, 11
 CHANNEL_OPS = (OP_GET_CONFIG, OP_SET_CONFIG, OP_GET_NAME, OP_SET_NAME)
+OP_GET_DIAG = 12
+# Ab Firmware 0.3.13: Schutz- und Komforteinstellungen in einem Datensatz
+# (Schemabyte 1 + 22 Werte), Aufbau siehe docs/CAN_INTEGRATION.md der Firmware.
+OP_GET_FEATURES, OP_SET_FEATURES = 13, 14
+FEATURE_SCHEMA, FEATURE_LENGTH = 1, 22
+FEATURE_MIN = (50, 60, 0, 0, 1, 0, 0, 10, 30, 20)   # Byte 0..9
+FEATURE_MAX = (95, 100, 250, 250, 255, 100, 100, 200, 200, 100)
+# Pfad -> (Byte, Teiler): Anzeige = Rohwert / Teiler
+FEATURE_VALUES = {
+    "/Settings/Protection/TemperatureReduce": (0, 1),      # Grad C
+    "/Settings/Protection/TemperatureOff": (1, 1),         # Grad C
+    "/Settings/Protection/UndervoltageK1K2": (2, 10),      # V, 0 = aus
+    "/Settings/Protection/UndervoltageK3K4": (3, 10),      # V, 0 = aus
+    "/Settings/Protection/UndervoltageDelay": (4, 1),      # s
+    "/Settings/Comfort/FadeOn": (5, 10),                   # s, 0 = sofort
+    "/Settings/Comfort/FadeOff": (6, 10),                  # s, 0 = sofort
+    "/Settings/Comfort/RampTime": (7, 10),                 # s von 0 auf 100 %
+    "/Settings/Comfort/HoldTime": (8, 100),                # s bis zum Dimmen
+    "/Settings/Comfort/DoubleClickTime": (9, 100),         # s
+}
+OFF_TIMER_MAX = 1440
+DIAG_FIELDS = ("McuTemperature", "MaxMcuTemperature", "ReferenceVoltage", "BleState",
+               "BleStarts", "Uptime", "ActiveMask", "ActiveErrors", "ResetReason",
+               "ResetFlags", "InputA", "InputB", "MeasurementAge", "EventCount",
+               "LastError", "LastErrorCode", "LastErrorChannel", "LastErrorRaw",
+               "LastErrorUptime", "LastErrorCount", "LastErrorTemperature", "History")
+
+
+# Feste Reihenfolge fuer die IDs in gui-v2 unter Geraet -> Eingaenge.
+DIAG_INPUTS = (("McuTemperature", "MCU-Temperatur"),
+               ("MaxMcuTemperature", "MCU-Maximum seit Start"),
+               ("ActiveErrors", "Aktive Fehler"),
+               ("LastError", "Letzter Fehler"),
+               ("BleState", "Bluetooth"),
+               ("ResetReason", "Letzter Reset"))
+BLE_STATES = ("Aus", "Start", "Konfiguration", "Bereit", "Verbunden",
+              "Datenkanal offen", "Fehler")
+
+
+def _diag_bits(bits, labels, empty):
+    names = [name for i, name in enumerate(labels) if bits & (1 << i)]
+    if bits >> len(labels):
+        names.append(hex(bits))
+    return ", ".join(names) or empty
+
+
+def _diag_description(code, channel, raw):
+    if code == 1:
+        return "Bluetooth · MPSL ASSERT %d, %d" % (raw >> 16, raw & 65535)
+    if code == 7:
+        return "K%d · %s" % (channel, _diag_bits(raw,
+            ("Überstrom", "Treiberfehler", "Schaltfehler", "Übertemperatur",
+             "Unterspannung"), "Kanalfehler"))
+    if code == 9:
+        return "Unterspannung · %s" % _diag_bits(raw, ("K1/K2", "K3/K4"), "Versorgung")
+    return {2: "Unerwarteter Bluetooth-Neustart", 3: "Bluetooth-Modul nicht bereit",
+            4: "CAN-Kommunikation gestört", 5: "Speicherfehler",
+            6: "MCU-Temperatur ungültig", 8: "Temperaturschutz aktiv"}.get(code, "Unbekannter Fehler")
+
+
+def _features_valid(raw):
+    """Gleiche Grenzen wie feature_config_valid() der Firmware."""
+    return (len(raw) == FEATURE_LENGTH and
+            all(lo <= v <= hi for v, lo, hi in zip(raw, FEATURE_MIN, FEATURE_MAX)) and
+            raw[0] + 5 <= raw[1] and all(v == 0 or v >= 80 for v in raw[2:4]) and
+            raw[11] < 16 and
+            all(v <= OFF_TIMER_MAX for v in struct.unpack_from("<4H", bytes(raw), 14)))
+
+
+def _temperature(raw):
+    return None if raw == 0x7fff else raw / 10.0
+
+
+def _volts(raw):
+    return None if raw == 0xffff else raw / 1000.0
 NODE_NAME_MAX = 10
 # Standardpfad Settings/StartupState (gui-v2 "Startup switch state"):
 # -1 aus dem Speicher, 0 aus, 1 ein. Der Knoten kennt nur "letzter Wert"
@@ -225,8 +301,15 @@ class DimmerNode(object):
         self._switch_pending = set()
         self._cfg_pending = {}          # (op, cid) -> (seq, gesendet)
         self._node_names = {}           # connection id -> Name im Knoten (nur Firmware mit Op 8/9)
+        self._features = None           # 22 Byte aus dem Knoten (Op 13), None = unbekannt
+        self._features_want = {}        # Byte -> neuer Wert, noch nicht bestaetigt
         self._start_state = None        # STARTUP_RESTORE/STARTUP_OFF aus dem Knoten (Op 10)
         self._cfg_poll_at = 0.0
+        self._diag_next = 0.0
+        self._diag_seen = None
+        self._diag_pages = []
+        self._diag_serial = None
+        self._diag_history = []
         self._pending = {}              # was wir gerade befohlen haben
         self.relay_board = False
         self.product_name = "NMEA 2000 Dimmer"
@@ -247,8 +330,8 @@ class DimmerNode(object):
         self._dc_bus = None
         self._failures = 0
 
-        self.voltage = None
-        self.current = {}               # connection id -> A
+        self._measurements = {}         # connection id -> (Empfangszeit, A, V)
+        self._dc_power = None           # W, nur bei vollstaendigen Messwerten
         self.energy_kwh = 0.0
         self._t_energy = time.monotonic()
         self._t_energy_saved = time.monotonic()
@@ -360,6 +443,8 @@ class DimmerNode(object):
             raise
         self._svc_bus = svc_bus
         self._add_common(s, instance, conn)
+        for field in DIAG_FIELDS:
+            s.add_path("/Diagnostics/" + field, None)
         s.add_path("/CustomName", self.custom_name, writeable=True,
                    onchangecallback=self._on_custom_name)
         # Nur Anzeige: der Knoten rechnet die Schwelle selbst aus.
@@ -376,10 +461,12 @@ class DimmerNode(object):
             s.add_path(hp + "Settings/FuseRating", None,
                        gettextcallback=_amps_text)
             s.add_path(hp + "Settings/Adjustable", 0)  # gui-v2: nur Anzeige
+        self._add_feature_paths(s)
         s.add_path("/State", MODULE_STATE_CONNECTED)
         if self._dc_on_main:
             self._add_dc_paths(s)
         self.service = s
+        self._add_diag_inputs()
         log.info("Dienst %s angelegt, DeviceInstance %d", svc_name, instance)
 
         if self._want_extra_dc:
@@ -491,6 +578,9 @@ class DimmerNode(object):
         s.add_path(p + "Settings/StartupState", self._start_state, writeable=True,
                    gettextcallback=lambda _p, v: STARTUP_TEXT.get(v, "-"),
                    onchangecallback=self._on_start_write)
+        # Ausschaltzeit im Knoten in Minuten, 0 = aus; leer ohne Firmware 0.3.13.
+        s.add_path(p + "Settings/OffTimer", self._feature_value("timer", cid),
+                   writeable=True, onchangecallback=self._on_feature_write)
         s.add_path(p + "Settings/DimmingMin", 0)
         s.add_path(p + "Settings/DimmingMax", 100)
         s.add_path(p + "Settings/StepSize", 1)
@@ -625,30 +715,56 @@ class DimmerNode(object):
 
     def on_measurement(self, d):
         """Strom und Spannung aus dem herstellereigenen Frame."""
-        self.last_seen = time.monotonic()
         cid = d["connection"]
         if self.service is None or cid not in self.channels:
             return
-        p = "/SwitchableOutput/%d/" % cid
-        if d["current"] is not None:
-            self.service[p + "Current"] = d["current"]
-            self.current[cid] = d["current"]
-        if d["voltage"] is not None:
-            self.service[p + "Voltage"] = d["voltage"]
-            self.voltage = d["voltage"]
+        self.last_seen = time.monotonic()
+        # 0xFFFF ist eine ausdrueckliche Ungueltigmeldung, auch nach Volllast.
+        self._measurements[cid] = (self.last_seen, d["current"], d["voltage"])
+        self._publish_channel(cid, d["current"], d["voltage"])
         self._update_dc()
+
+    def _publish_channel(self, cid, current, voltage):
+        p = "/SwitchableOutput/%d/" % cid
+        self.service[p + "Current"] = current
+        self.service[p + "Voltage"] = voltage
+
+    def expire_measurements(self, now):
+        """Andere Kanaele und Statusframes halten alte Messwerte nicht am Leben."""
+        expired = [cid for cid, (ts, _, _) in self._measurements.items()
+                   if now - ts >= MEASUREMENT_TIMEOUT]
+        for cid in expired:
+            del self._measurements[cid]
+            self._publish_channel(cid, None, None)
+        if expired:
+            self._update_dc()
 
     def _update_dc(self):
         """Kanalstroeme zur DC-Summe zusammenfassen."""
         targets = self._dc_targets()
         if not targets:
             return
-        total = sum(self.current.values()) if self.current else None
-        power = None
-        if total is not None and self.voltage is not None:
-            power = total * self.voltage
+        values = self._measurements.values()
+        total = power = None
+        if (len(values) == len(self.channels) and
+                all(amps is not None for _, amps, _ in values)):
+            total = sum(amps for _, amps, _ in values)
+            # Eingang A und B koennen verschiedene Spannungen haben.
+            if all(amps == 0 or volts is not None for _, amps, volts in values):
+                power = sum((amps * volts for _, amps, volts in values if amps), 0.0)
+        if self._dc_power is None and power is not None:
+            # Nach einer Luecke keine Energie rueckwirkend hinzurechnen.
+            self._t_energy = time.monotonic()
+        self._dc_power = power
+        # Nur eine Spannung im DC-Dienst. Bei Last bevorzugt den Kanal
+        # mit dem hoechsten Strom, bei Gleichstand die kleinste Kanal-ID.
+        voltage = None
+        if self._measurements:
+            ref = max(self._measurements,
+                      key=lambda cid: (self._measurements[cid][1] or 0, -cid))
+            voltage = self._measurements[ref][2]
         for s in targets:
-            s["/Dc/0/Voltage"] = self.voltage
+            s["/Dc/0/Voltage"] = voltage
             s["/Dc/0/Current"] = total
             s["/Dc/0/Power"] = power
 
@@ -663,10 +779,9 @@ class DimmerNode(object):
         self._t_energy = now
         if dt <= 0 or dt > 5.0:          # nach einem Aussetzer nicht raten
             return
-        if not self._dc_targets() or self.voltage is None or not self.current:
+        if self._dc_power is None:
             return
-        power = sum(self.current.values()) * self.voltage
-        self.energy_kwh += power * dt / 3600000.0
+        self.energy_kwh += self._dc_power * dt / 3600000.0
         for s in self._dc_targets():
             s["/History/EnergyIn"] = round(self.energy_kwh, 4)
         if now - self._t_energy_saved >= ENERGY_SAVE_SECONDS:
@@ -694,6 +809,7 @@ class DimmerNode(object):
             s["/ProductName"] = self.product_name
             s["/FirmwareVersion"] = self.firmware
             s["/Serial"] = self.serial
+        self._add_diag_inputs()  # Produktinformation kann erst nach register() eintreffen.
 
     def on_configuration_info(self, fields):
         """Installation Description #1 ist am GX der 'Custom Name'.
@@ -793,6 +909,16 @@ class DimmerNode(object):
         return ((self.name64 >> 21) & 2047) | 0x1800 | (((self.name64 >> 60) & 7) << 13)
 
     def _supports_config(self, op):
+        since = {OP_GET_DIAG: (0, 3, 8), OP_GET_FEATURES: (0, 3, 13),
+                 OP_SET_FEATURES: (0, 3, 13)}.get(op)
+        if since:
+            if self.relay_board or not self._private_supported():
+                return False
+            try:
+                v = tuple(int(v) for v in self.firmware.split("-")[0].split("."))
+            except ValueError:
+                return False
+            return v[:2] == (0, 3) and v >= since
         if self.relay_board:
             return op in (OP_GET_START, OP_SET_START)
         return self._private_supported()
@@ -805,7 +931,7 @@ class DimmerNode(object):
             bytes([1, op, cid, self._private_seq]) + bytes(args)
         if not self.iface.send(n2k.PGN_PROPRIETARY_FAST, payload, priority=6, dst=self.src):
             return False
-        self._cfg_pending[(op, cid if op in CHANNEL_OPS else 0)] = (self._private_seq, time.monotonic())
+        self._cfg_pending[(op, cid if op in CHANNEL_OPS or op == OP_GET_DIAG else 0)] = (self._private_seq, time.monotonic())
         return True
 
     def _node_on_off(self, cid):
@@ -936,11 +1062,20 @@ class DimmerNode(object):
         if int.from_bytes(payload[:2], "little") != self._vendor() or payload[2] != 1:
             return
         op, cid = payload[3] & 0x7F, payload[4]
-        key = (op, cid if op in CHANNEL_OPS else 0)
+        key = (op, cid if op in CHANNEL_OPS or op == OP_GET_DIAG else 0)
         pending = self._cfg_pending.get(key)
         if not payload[3] & 0x80 or not pending or payload[5] != pending[0]:
             return
         self._cfg_pending.pop(key)
+        if op == OP_GET_DIAG:
+            if payload[6] == 0 and len(payload) == 23 and self.service is not None:
+                self._diag_reply(cid, payload[7:])
+            return
+        if op in (OP_GET_FEATURES, OP_SET_FEATURES):
+            if payload[6] != 0:
+                log.info("Adresse %d: Schutz/Komfort Op %d abgelehnt (%d)", self.src, op, payload[6])
+            self._features_reply(op, payload[6], payload[7:])
+            return
         if op == OP_SET_CONFIG:
             self._switch_pending.discard(cid)
             if len(payload) < 14:
@@ -981,6 +1116,112 @@ class DimmerNode(object):
                 (payload[6] == 0 or self._start_state is not None) and payload[7] <= 1:
             self._apply_start(payload[7])
 
+    # -- Schutz und Komfort (Op 13/14, Firmware ab 0.3.13) -------------------
+    def _add_feature_paths(self, s):
+        for path, (index, _) in FEATURE_VALUES.items():
+            s.add_path(path, self._feature_value("value", index, path), writeable=True,
+                       onchangecallback=self._on_feature_write)
+        for b in range(4):
+            for name in ("Outputs", "DoubleClick", "Latching"):
+                s.add_path("/Settings/Button/%d/%s" % (b + 1, name),
+                           self._feature_value(name, b), writeable=True,
+                           onchangecallback=self._on_feature_write)
+
+    def _feature_value(self, kind, n, path=None):
+        raw = self._features
+        if raw is None or (kind == "timer" and n >= 4):
+            return None
+        if kind == "value":
+            scale = FEATURE_VALUES[path][1]
+            return raw[n] if scale == 1 else raw[n] / float(scale)
+        if kind == "timer":
+            return raw[14 + 2 * n] | raw[15 + 2 * n] << 8
+        if kind == "Outputs":      # Bit 0 = K1
+            return raw[12 + n // 2] >> 4 * (n % 2) & 15
+        if kind == "DoubleClick":  # 0 volle Helligkeit, 1 ohne, 2 alle aus, 3 alle ein/aus
+            return raw[10] >> 2 * n & 3
+        return raw[11] >> n & 1    # Schalter statt Taster
+
+    def _publish_features(self):
+        s = self.service
+        if s is None:
+            return
+        paths = {path: ("value", index, path) for path, (index, _) in FEATURE_VALUES.items()}
+        for b in range(4):
+            for name in ("Outputs", "DoubleClick", "Latching"):
+                paths["/Settings/Button/%d/%s" % (b + 1, name)] = (name, b)
+        for cid in self.channels:
+            paths["/SwitchableOutput/%d/Settings/OffTimer" % cid] = ("timer", cid)
+        for path, args in paths.items():
+            value = self._feature_value(*args)
+            if s[path] != value:
+                s[path] = value
+
+    def _merged_features(self):
+        raw = bytearray(self._features)
+        for index, value in self._features_want.items():
+            raw[index] = value
+        return raw
+
+    def _on_feature_write(self, path, value):
+        """Aenderung vormerken und den Datensatz erst frisch lesen: BLE-App und
+        Cerbo duerfen sich nicht gegenseitig alte Werte zurueckschreiben."""
+        if self._features is None or not self._supports_config(OP_SET_FEATURES):
+            return False
+        merged = self._merged_features()
+        try:
+            if path in FEATURE_VALUES:
+                index, scale = FEATURE_VALUES[path]
+                raw = int(round(float(value) * scale))
+                if not 0 <= raw <= 255:
+                    return False
+                merged[index] = raw
+            else:
+                parts = path.strip("/").split("/")
+                raw = int(value)
+                if parts[-1] == "OffTimer":
+                    cid = int(parts[1])
+                    if cid >= 4 or not 0 <= raw <= OFF_TIMER_MAX:
+                        return False
+                    struct.pack_into("<H", merged, 14 + 2 * cid, raw)
+                else:
+                    b = int(parts[2]) - 1
+                    index, shift, mask = {"Outputs": (12 + b // 2, 4 * (b % 2), 15),
+                                          "DoubleClick": (10, 2 * b, 3),
+                                          "Latching": (11, b, 1)}[parts[-1]]
+                    if not 0 <= raw <= mask:
+                        return False
+                    merged[index] = merged[index] & ~(mask << shift) & 255 | raw << shift
+        except (TypeError, ValueError, OverflowError, IndexError, KeyError):
+            return False
+        if not _features_valid(merged):
+            return False
+        want = {i: v for i, v in enumerate(merged) if v != self._features[i]}
+        if want and not any(op in (OP_GET_FEATURES, OP_SET_FEATURES) for op, _ in self._cfg_pending):
+            if not self._send_config(OP_GET_FEATURES, 0):
+                return False
+        self._features_want = want
+        return True
+
+    def _features_reply(self, op, result, record):
+        if len(record) != FEATURE_LENGTH + 1 or record[0] != FEATURE_SCHEMA or \
+                not _features_valid(record[1:]):
+            self._features_want = {}
+            self._publish_features()
+            return
+        self._features = bytes(record[1:])
+        if op == OP_SET_FEATURES and result != 0:
+            self._features_want = {}    # abgelehnt: Anzeige zeigt wieder den Knoten
+        self._features_want = {i: v for i, v in self._features_want.items()
+                               if self._features[i] != v}
+        if self._features_want:
+            merged = self._merged_features()
+            if _features_valid(merged) and self._send_config(
+                    OP_SET_FEATURES, 0, bytes([FEATURE_SCHEMA]) + bytes(merged)):
+                return                  # Anzeige folgt mit der Antwort
+            self._features_want = {}
+        self._publish_features()
+
     def _apply_hw_trip(self, ma):
         self._hw_trip = ma
         if self.service is not None:
@@ -989,10 +1230,129 @@ class DimmerNode(object):
             if hp in self.service:
                 self.service[hp] = ma / 1000.0
 
+    def _add_diag_inputs(self):
+        s = self.service
+        if s is None or not self._supports_config(OP_GET_DIAG) or "/GenericInput/0/Name" in s:
+            return
+        for i, (field, name) in enumerate(DIAG_INPUTS):
+            p = "/GenericInput/%d/" % i
+            kind = 3 if field.endswith("Temperature") else 0  # Temperatur bzw. diskret
+            s.add_path(p + "Name", name)
+            s.add_path(p + "Status", 0)  # GenericInput_Status_On
+            s.add_path(p + "Settings/Type", kind)
+            s.add_path(p + "Settings/ValidTypes", 1 << kind)
+            s.add_path(p + "Settings/ShowUIInput", 0)  # keine Kacheln im Schalterpanel
+            if kind == 3:
+                s.add_path(p + "Settings/Unit", "/Temperature")
+                s.add_path(p + "Settings/Decimals", 1)
+                s.add_path(p + "Value", None)
+            else:
+                s.add_path(p + "Settings/Labels", ["---", "---"])
+                s.add_path(p + "Value", 0)
+
+    def _diag_set(self, **fields):
+        for field, value in fields.items():
+            self.service["/Diagnostics/" + field] = value
+        if "/GenericInput/0/Name" not in self.service:
+            return
+        for i, (field, _) in enumerate(DIAG_INPUTS):
+            if field not in fields and not (field == "LastError" and
+                    ("EventCount" in fields or "LastErrorCode" in fields)):
+                continue
+            p = "/GenericInput/%d/" % i
+            value = self.service["/Diagnostics/" + field]
+            if field.endswith("Temperature"):
+                self.service[p + "Value"] = value
+                continue
+            if field == "LastError":
+                code = self.service["/Diagnostics/LastErrorCode"]
+                if self.service["/Diagnostics/EventCount"] == 0:
+                    value = "Keiner"
+                elif code is not None and value:
+                    value = "E%d · %s" % (code, value)
+            elif field == "BleState" and value is not None:
+                value = BLE_STATES[value] if value < len(BLE_STATES) else "Unbekannt"
+            self.service[p + "Settings/Labels"] = ["---", value or "---"]
+            self.service[p + "Value"] = int(bool(value))
+
+    def _diag_reply(self, page, data):
+        if page == 0 and data[0] == 1:
+            _, ble, mask, uptime, temp, peak, ref, starts = struct.unpack("<BBHIhhHH", data)
+            previous = self.service["/Diagnostics/Uptime"]
+            if previous is not None and uptime < previous:
+                self._diag_clear()
+            if self._diag_seen is None:
+                self._diag_seen = time.monotonic()
+            self._diag_set(McuTemperature=_temperature(temp), MaxMcuTemperature=_temperature(peak),
+                           ReferenceVoltage=_volts(ref), BleState=ble, BleStarts=starts,
+                           Uptime=uptime, ActiveMask=mask, ActiveErrors=_diag_bits(mask,
+                           ("K1", "K2", "K3", "K4", "CAN", "Speicher", "Bluetooth",
+                            "Temperatursensor", "Temperaturschutz", "Unterspannung"), "Keine"))
+            self._diag_pages = [1]
+        elif page == 1 and data[0] == 1 and data[14] <= 8:
+            _, reasons, flags, va, vb, serial, used, age = struct.unpack("<BBIHHIBB", data)
+            self._diag_seen = time.monotonic()
+            self._diag_set(ResetFlags=flags, ResetReason=_diag_bits(reasons,
+                           ("Versorgung (POR/BOR)", "Reset-Pin", "Software", "IWDG", "WWDG",
+                            "Stromsparmodus"), "Unbekannt"), InputA=_volts(va), InputB=_volts(vb),
+                           MeasurementAge=None if age == 255 else age, EventCount=serial)
+            if not used or serial != self._diag_serial:
+                self._diag_set(**{f: None for f in DIAG_FIELDS if f.startswith("LastError")})
+                self._diag_history = []
+                self._diag_set(History=None)
+            self._diag_serial = serial
+            if len(self._diag_history) != used:
+                self._diag_history = []
+                self._diag_pages = list(range(2, 2 + used))
+            elif used:
+                self._diag_set(History="\n".join(self._diag_history))
+        elif 2 <= page <= 9:
+            code, ch, raw, seconds, count, temp, serial = struct.unpack("<BBIIHhH", data)
+            if (self._diag_serial is None or page != 2 + len(self._diag_history) or
+                    (page == 2 and serial != (self._diag_serial & 0xffff))):
+                self._diag_pages.clear()
+                return
+            desc = _diag_description(code, ch, raw)
+            if page == 2:
+                if self.service["/Diagnostics/LastError"] is None:
+                    log.warning("Adresse %d: E%d %s (0x%08X, %d mal)", self.src, code, desc, raw, count)
+                self._diag_set(LastError=desc, LastErrorCode=code, LastErrorChannel=ch,
+                               LastErrorRaw=raw, LastErrorUptime=seconds, LastErrorCount=count,
+                               LastErrorTemperature=_temperature(temp))
+            self._diag_history.append("E%d %s · 0x%08X · %d× · %d s" %
+                                      (code, desc, raw, count, seconds))
+            if not self._diag_pages:
+                self._diag_pages = [1]  # Pruefen, ob der Ringpuffer inzwischen weiterlief.
+
+    def _diag_clear(self):
+        self._diag_set(**dict.fromkeys(DIAG_FIELDS))
+        self._diag_seen = self._diag_serial = None
+        self._diag_pages.clear()
+        self._diag_history.clear()
+
+    def _diag_tick(self, now):
+        if self._diag_seen is not None and now - self._diag_seen >= 10:
+            self._diag_clear()
+        if not self._supports_config(OP_GET_DIAG) or not self.iface.claimed:
+            return
+        if any(op == OP_GET_DIAG for op, _ in self._cfg_pending):
+            return
+        if not self._diag_pages and now >= self._diag_next:
+            self._diag_pages = [0]
+            self._diag_next = now + 3.0
+        if self._diag_pages and self._send_config(OP_GET_DIAG, self._diag_pages[0]):
+            self._diag_pages.pop(0)
+
     def _config_tick(self, now):
         for key, (seq, started) in list(self._cfg_pending.items()):
             if now - started >= 3.0:
                 self._cfg_pending.pop(key)
+                if key[0] == OP_GET_DIAG:
+                    self._diag_pages.clear()
+                    continue
+                if key[0] in (OP_GET_FEATURES, OP_SET_FEATURES):
+                    self._features_want = {}
+                    self._publish_features()
                 if key[0] == OP_SET_CONFIG:
                     self._switch_pending.discard(key[1])
                     self._sync_switch(key[1])
@@ -1019,6 +1379,13 @@ class DimmerNode(object):
             self._send_config(OP_GET_NAME, cid)
         self._send_config(OP_GET_HW_TRIP, 0)
         self._send_config(OP_GET_START, 0)
+        if not self._supports_config(OP_GET_FEATURES):
+            if self._features is not None:      # aeltere Firmware eingespielt
+                self._features, self._features_want = None, {}
+                self._publish_features()
+        elif (OP_SET_FEATURES, 0) not in self._cfg_pending and \
+                (OP_GET_FEATURES, 0) not in self._cfg_pending:
+            self._send_config(OP_GET_FEATURES, 0)
 
     def _on_reset_fault(self, path, value):
         try:
@@ -1066,6 +1433,7 @@ class DimmerNode(object):
                     self.service[p + "Settings/ResetFault"] = 0
                     self.service[p + "ResetFaultResult"] = -1
         self._config_tick(now)
+        self._diag_tick(now)
         # Der Name kann sich auch am Knoten aendern (BLE-App, anderes
         # Geraet am Bus). 126998 sendet er nur auf Anfrage, also nachfragen.
         if self.iface.claimed and now - self._name_poll_at >= NAME_POLL_SECONDS:
@@ -1073,6 +1441,12 @@ class DimmerNode(object):
             self.iface.send(n2k.PGN_ISO_REQUEST,
                             n2k.PGN_CONFIGURATION_INFO.to_bytes(4, "little")[:3],
                             priority=6, dst=self.src)
+            # Nach einem kurzen Update bleibt der Knoten unter demselben
+            # NAME registriert. Die neue Softwareversion erneut abfragen.
+            if self.product_name in ("CAN LED Dimmer", "CAN LED Dimmer Bootloader") and not self.relay_board:
+                self.iface.send(n2k.PGN_ISO_REQUEST,
+                                n2k.PGN_PRODUCT_INFORMATION.to_bytes(4, "little")[:3],
+                                priority=6, dst=self.src)
         if self._private_supported() and now - self._private_poll_at >= 2.0:
             self._private_poll_at = now
             for cid in self.channels:
@@ -1189,6 +1563,13 @@ class DimmerNode(object):
         self._store("energy", round(self.energy_kwh, 4))
         self.service = None
         self.dc_service = None
+        self._measurements.clear()
+        self._diag_pages.clear()
+        self._diag_history.clear()
+        self._diag_seen = self._diag_serial = None
+        self._cfg_pending.clear()
+        self._switch_pending.clear()
+        self._dc_power = None
         self._private_pending.clear()
         # Verbindungen mit schliessen, sonst sammeln sich Sockets an,
         # solange Knoten kommen und gehen.
@@ -1243,6 +1624,7 @@ class Driver(object):
                 if node.discovering and node.discovery_done():
                     node.finish_discovery()
                 elif not node.discovering:
+                    node.expire_measurements(now)
                     node.integrate_energy(now)
                     node.private_tick(now)
             except Exception:

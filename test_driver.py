@@ -524,11 +524,13 @@ feed(d6, n2k.PGN_LOAD_MEASUREMENT, 14, meas, prio=6)
 eq(s6["/SwitchableOutput/0/Current"], 12.0, "Strom in Ampere")
 eq(s6["/SwitchableOutput/0/Voltage"], 12.57, "Spannung in Volt")
 
-# Nicht verfuegbar bleibt nicht verfuegbar.
+# Explizit nicht verfuegbar macht beide alten Werte ungueltig.
 na = bytes([hdr & 0xFF, hdr >> 8, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
 feed(d6, n2k.PGN_LOAD_MEASUREMENT, 14, na, prio=6)
-eq(s6["/SwitchableOutput/0/Current"], 12.0,
-   "0xFFFF ueberschreibt den letzten Wert nicht")
+eq(s6["/SwitchableOutput/0/Current"], None, "0xFFFF loescht alten Strom")
+eq(s6["/SwitchableOutput/0/Voltage"], None, "0xFFFF loescht alte Spannung")
+feed(d6, n2k.PGN_LOAD_MEASUREMENT, 14, meas, prio=6)
+eq(s6["/SwitchableOutput/0/Current"], 12.0, "gueltiger Strom kehrt zurueck")
 
 # Ein fremder Hersteller im selben PGN-Bereich geht uns nichts an.
 foreign = bytes([0x9C, 0x80, 0, 0x10, 0x27, 0x00, 0x00, 0xFF])
@@ -730,8 +732,100 @@ check(sw["/DeviceInstance"] != dc["/DeviceInstance"],
       "both: unterschiedliche DeviceInstance")
 
 feed(d9, n2k.PGN_LOAD_MEASUREMENT, 14, meas_frame(0, 2000), prio=6)
+eq(dc["/Dc/0/Current"], None, "noch keine Summe vor dem zweiten Kanal")
+feed(d9, n2k.PGN_LOAD_MEASUREMENT, 14, meas_frame(1, 0), prio=6)
 eq(dc["/Dc/0/Current"], 2.0, "both: Strom landet am dcload")
 eq(sw["/SwitchableOutput/0/Current"], 2.0, "both: und am Kanal des switch")
+
+section("K1 Rev. 0.6.1: kurze PWM-Pulse und zwei Versorgungseingaenge")
+
+# Die Kanaele an Eingang B melden auch bei abgezogenem B eine Restspannung.
+for mode in ("switch", "dcload", "both"):
+    driver = build_driver(service_class=mode)
+    bring_up_node(driver, (0, 1, 2, 3))
+    node = driver.nodes[NODE_NAME]
+    svc = node.service
+    for cid in (1, 2, 3):
+        feed(driver, n2k.PGN_LOAD_MEASUREMENT, 14,
+             meas_frame(cid, 0, 1194 if cid == 1 else 9), prio=6)
+    for level, ma, expected in ((0, 0, 0.0), (10, 0xFFFF, None),
+                                (5, 0, 0.0), (10, 1, 0.001),
+                                (50, 318, 0.318), (100, 1835, 1.835),
+                                (10, 0xFFFF, None), (0, 0, 0.0)):
+        label = "%s K1 %d%%" % (mode, level)
+        feed(driver, n2k.PGN_LOAD_CONTROLLER, 14,
+             bytes([255, 0, 2 if level else 0, 0, 0, level, 0, 0]))
+        feed(driver, n2k.PGN_LOAD_MEASUREMENT, 14, meas_frame(0, ma, 1192), prio=6)
+        eq(svc["/SwitchableOutput/0/Current"], expected, label + " Strom")
+        eq(svc["/SwitchableOutput/0/Voltage"], 11.92, label + " Spannung bleibt")
+        eq(svc["/SwitchableOutput/0/State"], int(level > 0), label + " Zustand")
+        feed(driver, n2k.PGN_LOAD_MEASUREMENT, 14, meas_frame(3, 0, 9), prio=6)
+        for target in node._dc_targets():
+            eq(target["/Dc/0/Current"], expected, label + " Summe")
+            eq(target["/Dc/0/Power"], None if expected is None else 11.92 * expected,
+               label + " Leistung nach Frame von B")
+            if expected is None:
+                before = node.energy_kwh
+                node.integrate_energy(node._t_energy + 0.2)
+                eq(node.energy_kwh, before, label + " keine Energie aus Altwerten")
+
+section("Getrennte Spannungen, Messausfall und Wiederanlauf")
+driver = build_driver(service_class="both")
+bring_up_node(driver, (0, 2))
+node = driver.nodes[NODE_NAME]
+svc, target = node.service, node.dc_service
+feed(driver, n2k.PGN_LOAD_MEASUREMENT, 14, meas_frame(0, 1000, 1200))
+feed(driver, n2k.PGN_LOAD_MEASUREMENT, 14, meas_frame(2, 500, 2400))
+eq(target["/Dc/0/Current"], 1.5, "getrennte Eingaenge: Summe der Stroeme")
+eq(target["/Dc/0/Power"], 24.0, "12 V * 1 A + 24 V * 0,5 A")
+eq(target["/Dc/0/Voltage"], 12.0, "Spannung des staerker belasteten Kanals")
+feed(driver, n2k.PGN_LOAD_MEASUREMENT, 14, meas_frame(2, 500, 0xFFFF))
+eq(svc["/SwitchableOutput/2/Voltage"], None, "nur Spannung ungueltig")
+eq(target["/Dc/0/Current"], 1.5, "Strom unabhaengig von der Spannung")
+eq(target["/Dc/0/Power"], None, "fehlende Spannung bei Last")
+
+# Die Uhr nur im Treiber ersetzen. Kein Schlafen im Test.
+clock = drv.time
+try:
+    now = time.monotonic()
+    drv.time = types.SimpleNamespace(monotonic=lambda: now)
+    feed(driver, n2k.PGN_LOAD_MEASUREMENT, 14, meas_frame(0, 1000, 1200))
+    feed(driver, n2k.PGN_LOAD_MEASUREMENT, 14, meas_frame(2, 500, 2400))
+    now += 1
+    driver._tick()
+    eq(node.energy_kwh, 24.0 / 3600000, "Energie aus beiden Eingaengen")
+    now += drv.MEASUREMENT_TIMEOUT - 1
+    feed(driver, n2k.PGN_LOAD_MEASUREMENT, 14, meas_frame(2, 500, 2400))
+    feed(driver, n2k.PGN_LOAD_CONTROLLER, 14, bytes([255, 0, 2, 0, 0, 50, 0, 0]))
+    driver._tick()
+    eq(svc["/SwitchableOutput/0/Current"], None, "K1 trotz Statusmeldung abgelaufen")
+    eq(svc["/SwitchableOutput/0/Voltage"], None, "K1 Spannung abgelaufen")
+    eq(svc["/SwitchableOutput/2/Current"], 0.5, "frisches K3 bleibt sichtbar")
+    eq(target["/Dc/0/Current"], None, "keine Teilsumme bei Ausfall")
+    eq(target["/Dc/0/Power"], None, "keine Leistung bei Ausfall")
+    before = node.energy_kwh
+    now += 2
+    feed(driver, n2k.PGN_LOAD_MEASUREMENT, 14, meas_frame(0, 0, 1200))
+    driver._tick()
+    eq(target["/Dc/0/Current"], 0.5, "Summe nach Rueckkehr")
+    eq(target["/Dc/0/Power"], 12.0, "Leistung nach Rueckkehr")
+    eq(target["/Dc/0/Voltage"], 24.0, "Last liegt jetzt an Eingang B")
+    eq(node.energy_kwh, before, "Messluecke nicht nachberechnet")
+    now += 1
+    driver._tick()
+    eq(node.energy_kwh, before + 12.0 / 3600000, "Zaehler laeuft wieder")
+    now += drv.MEASUREMENT_TIMEOUT
+    driver._tick()
+    eq(target["/Dc/0/Voltage"], None, "alle Spannungen abgelaufen")
+    eq(target["/Dc/0/Current"], None, "alle Stromwerte abgelaufen")
+finally:
+    drv.time = clock
+
+feed(driver, n2k.PGN_LOAD_MEASUREMENT, 14, meas_frame(0, 1000))
+feed(driver, n2k.PGN_LOAD_MEASUREMENT, 14, meas_frame(2, 500))
+node.rebuild()
+feed(driver, n2k.PGN_LOAD_MEASUREMENT, 14, meas_frame(0, 0))
+eq(node.dc_service["/Dc/0/Current"], None, "Neuaufbau vergisst alte Messwerte")
 
 # ==========================================================================
 section("Antwort auf ISO-Request")
@@ -1067,6 +1161,199 @@ eq(svc["/SwitchableOutput/0/Status"], drv.STATUS_OFF, "zurueckgesetzt -> aus")
 feed(d, n2k.PGN_BINARY_STATUS, 14, bytes([0, 0b11111101, 255, 255, 255, 255, 255, 255]))
 feed(d, n2k.PGN_LOAD_CONTROLLER, 14, bytes([255, 0, 2, 0, 0, 50, 0, 0]))
 eq(svc["/SwitchableOutput/0/Status"], drv.STATUS_ON, "eingeschaltet -> On")
+
+section("Diagnose des Dimmers, Fast Packet Op 12")
+d = build_driver()
+bring_up_node(d, (0,))
+node = d.nodes[NODE_NAME]
+svc = node.service
+node.product_name = "CAN LED Dimmer"
+node.firmware = "0.3.7-dev"
+node._diag_tick(time.monotonic())
+eq(node._diag_pages, [], "alte Firmware ohne Abfragen")
+check(not node._supports_config(12), "kein Op 12 vor 0.3.8")
+check("/GenericInput/0/Name" not in svc, "keine Diagnoseanzeigen ohne Unterstuetzung")
+node._name_poll_at = time.monotonic() - drv.NAME_POLL_SECONDS
+d.iface.sock.sent.clear()
+node.private_tick(time.monotonic())
+check(any(m[0] == n2k.PGN_ISO_REQUEST and m[3] == 14 and
+          int.from_bytes(m[4][:3], "little") == n2k.PGN_PRODUCT_INFORMATION
+          for m in sent_messages(d.iface.sock)), "Version nach kurzem Update neu abfragen")
+node.on_product_information(dict(model_id="CAN LED Dimmer Bootloader", sw_version="boot 1.3.5-dev"))
+node._name_poll_at = time.monotonic() - drv.NAME_POLL_SECONDS
+d.iface.sock.sent.clear()
+node.private_tick(time.monotonic())
+check(any(m[0] == n2k.PGN_ISO_REQUEST and m[3] == 14 and
+          int.from_bytes(m[4][:3], "little") == n2k.PGN_PRODUCT_INFORMATION
+          for m in sent_messages(d.iface.sock)), "aus dem Bootloader zur App zurueckkehren")
+node.on_product_information(dict(model_id="CAN LED Dimmer", sw_version="0.3.8-dev"))
+eq(svc["/FirmwareVersion"], "0.3.8-dev", "Firmwareversion aktualisiert")
+node.relay_board = True
+check(not node._supports_config(12), "keine Dimmerdiagnose fuer Relais")
+node.relay_board = False
+
+
+def gui_diag(index):
+    p = "/GenericInput/%d/" % index
+    value = svc[p + "Value"]
+    if svc[p + "Settings/Type"] == 3:
+        return value
+    return svc[p + "Settings/Labels"][value]
+
+
+eq(svc["/GenericInput/0/Settings/Unit"], "/Temperature", "gui-v2 Temperatureinheit")
+eq(svc["/GenericInput/0/Settings/ValidTypes"], 8, "nur Temperatur")
+check(not any(k.startswith("/GenericInput/") for k in svc.writeable), "Diagnose nur lesbar")
+eq(gui_diag(2), "---", "noch kein Fehlerstatus empfangen")
+
+
+def diag_reply(page, data):
+    d.iface.sock.sent.clear()
+    node._diag_tick(time.monotonic())
+    req = fp_sent(n2k.PGN_PROPRIETARY_FAST)[-1]
+    eq(req[:5], bytes([250, 159, 1, 12, page]), "gezielte Seitenabfrage")
+    header = bytearray(req)
+    header[3] |= 128
+    header.append(0)
+    if page == 0:
+        bad = bytearray(header)
+        bad[5] ^= 1
+        feed_fast(n2k.PGN_PROPRIETARY_FAST, bad + data, 6)
+        check((12, 0) in node._cfg_pending, "falscher Token verworfen")
+    feed_fast(n2k.PGN_PROPRIETARY_FAST, header + data, page)
+
+
+diag_reply(0, struct.pack("<BBHIhhHH", 1, 3, 4, 45, -35, 321, 3300, 2))
+eq(svc["/Diagnostics/McuTemperature"], -3.5, "negative Temperatur")
+eq(svc["/Diagnostics/ActiveErrors"], "K3", "aktiver Kanalfehler")
+eq(svc["/Diagnostics/MaxMcuTemperature"], 32.1, "Maximum")
+eq(svc["/Diagnostics/ReferenceVoltage"], 3.3, "Referenz")
+eq([gui_diag(i) for i in range(5)], [-3.5, 32.1, "K3", "---", "Bereit"], "GUI bei aktiver Stoerung")
+meta = struct.pack("<BBIHHIBB", 1, 5, 0, 11900, 70, 3, 2, 0)
+diag_reply(1, meta)
+eq(svc["/Diagnostics/InputA"], 11.9, "Eingang A")
+diag_reply(2, struct.pack("<BBIIHhH", 1, 0, 0x105ef, 42, 2, 321, 3))
+eq(svc["/Diagnostics/LastError"], "Bluetooth · MPSL ASSERT 1, 1519", "MPSL Rohcode")
+eq(svc["/Diagnostics/LastErrorCount"], 2, "Wiederholungen")
+eq(gui_diag(3), "E1 · Bluetooth · MPSL ASSERT 1, 1519", "GUI mit Fehlercode")
+eq(gui_diag(5), "Versorgung (POR/BOR), Software", "GUI Reset")
+diag_reply(3, struct.pack("<BBIIHhH", 7, 3, 1, 40, 1, 0x7fff, 1))
+eq(svc["/Diagnostics/History"], None, "kein ungepruefter Verlauf")
+diag_reply(1, meta)
+check("K3 · Überstrom" in svc["/Diagnostics/History"], "aelterer Fehler erhalten")
+node._diag_next = 0
+diag_reply(0, struct.pack("<BBHIhhHH", 1, 3, 0, 1, 0x7fff, 0x7fff, 65535, 1))
+eq(svc["/Diagnostics/McuTemperature"], None, "unbekannte Temperatur")
+eq(svc["/Diagnostics/LastError"], None, "Neustart leert alten Fehler")
+diag_reply(1, struct.pack("<BBIHHIBB", 1, 1, 0, 11900, 70, 0, 0, 255))
+eq([gui_diag(i) for i in range(4)], [None, None, "Keine", "Keiner"], "GUI nach Neustart")
+node._diag_tick(time.monotonic() + 11)
+eq(svc["/Diagnostics/Uptime"], None, "Diagnose ohne Antwort veraltet")
+eq([gui_diag(i) for i in range(6)], [None, None] + ["---"] * 4, "GUI bei Timeout")
+
+section("Schutz und Komfort (Op 13/14, ab Firmware 0.3.13)")
+FACTORY = bytes([80, 95, 105, 105, 30, 0, 0, 40, 60, 35, 0, 0, 0x21, 0x84] + [0] * 8)
+d = build_driver()
+bring_up_node(d, (0, 1))
+node = d.nodes[NODE_NAME]
+svc = node.service
+node.product_name = "CAN LED Dimmer"
+node.firmware = "0.3.12"
+check(not node._supports_config(13), "kein Op 13 vor 0.3.13")
+eq(svc["/Settings/Comfort/FadeOn"], None, "ohne Firmware leer")
+eq(svc.gui_write("/Settings/Comfort/FadeOn", 1), 2, "ohne Datensatz nicht schreibbar")
+node.firmware = "0.3.13"
+
+
+def feature_requests():
+    out = [r for r in fp_sent(n2k.PGN_PROPRIETARY_FAST) if r[3] in (13, 14)]
+    d.iface.sock.sent.clear()
+    return out
+
+
+def feature_reply(req, record, result=0, seq=1):
+    header = bytearray(req[:6])
+    header[3] |= 128
+    feed_fast(n2k.PGN_PROPRIETARY_FAST, bytes(header) + bytes([result, 1]) + bytes(record), seq)
+
+
+d.iface.sock.sent.clear()
+node._cfg_poll_at = 0.0
+node.private_tick(time.monotonic())
+reqs = feature_requests()
+eq([r[3:5] for r in reqs], [bytes([13, 0])], "Datensatz einmal abgefragt")
+feature_reply(reqs[0], FACTORY)
+eq(svc["/Settings/Protection/TemperatureOff"], 95, "Abschalttemperatur")
+eq(svc["/Settings/Protection/UndervoltageK1K2"], 10.5, "Unterspannung in V")
+eq(svc["/Settings/Comfort/HoldTime"], 0.6, "Haltezeit in s")
+eq([svc["/Settings/Button/%d/Outputs" % b] for b in range(1, 5)], [1, 2, 4, 8], "Tasterzuordnung")
+eq(svc["/SwitchableOutput/1/Settings/OffTimer"], 0, "Ausschaltzeit aus")
+
+# Schreiben: erst frisch lesen, dann alles in einem Datensatz senden
+eq(svc.gui_write("/Settings/Comfort/FadeOn", 1.5), 0, "sanft ein")
+eq(svc.gui_write("/SwitchableOutput/1/Settings/OffTimer", 720), 0, "Ausschaltzeit direkt danach")
+eq(svc.gui_write("/Settings/Button/2/Outputs", 15), 0, "Taster 2 auf alle")
+reqs = feature_requests()
+eq([r[3] for r in reqs], [13], "nur eine frische Abfrage")
+ble = bytearray(FACTORY)
+ble[6] = 20                             # inzwischen per BLE geaendert
+feature_reply(reqs[0], ble, seq=2)
+reqs = feature_requests()
+expected = bytearray(ble)
+expected[5], expected[12], expected[16], expected[17] = 15, 0xF1, 720 & 255, 720 >> 8
+eq([(r[3], bytes(r[6:])) for r in reqs], [(14, bytes([1]) + bytes(expected))], "BLE-Aenderung bleibt erhalten")
+eq(svc.gui_write("/Settings/Button/4/Latching", 1), 0, "Aenderung waehrend SET")
+eq(feature_requests(), [], "kein zweiter Befehl gleichzeitig")
+feature_reply(reqs[0], expected, seq=3)
+reqs = feature_requests()
+eq([r[3] for r in reqs], [14], "vorgemerkte Aenderung folgt")
+eq(reqs[0][6 + 1 + 11], 8, "Schalterbit Taster 4")
+expected[11] = 8
+feature_reply(reqs[0], expected, seq=4)
+eq(feature_requests(), [], "fertig")
+eq([svc["/Settings/Comfort/FadeOn"], svc["/Settings/Comfort/FadeOff"],
+    svc["/SwitchableOutput/1/Settings/OffTimer"], svc["/Settings/Button/2/Outputs"],
+    svc["/Settings/Button/4/Latching"]], [1.5, 2.0, 720, 15, 1], "bestaetigte Werte")
+
+# Grenzen wie in der Firmware
+for path, value in (("/Settings/Protection/TemperatureReduce", 91),
+                    ("/Settings/Protection/TemperatureOff", 101),
+                    ("/Settings/Protection/UndervoltageK3K4", 7.9),
+                    ("/Settings/Protection/UndervoltageK3K4", 25.1),
+                    ("/Settings/Protection/UndervoltageDelay", 0),
+                    ("/Settings/Comfort/FadeOff", 10.1),
+                    ("/Settings/Comfort/RampTime", float("nan")),
+                    ("/Settings/Comfort/RampTime", "x"),
+                    ("/Settings/Button/1/Outputs", 16),
+                    ("/Settings/Button/1/DoubleClick", 4),
+                    ("/Settings/Button/1/Latching", None),
+                    ("/SwitchableOutput/0/Settings/OffTimer", 1441),
+                    ("/SwitchableOutput/0/Settings/OffTimer", -1)):
+    eq(svc.gui_write(path, value), 2, "abgelehnt: %s = %s" % (path, value))
+eq(feature_requests(), [], "Ungueltiges geht nicht auf den Bus")
+
+# Ablehnung und ausbleibende Antwort: Anzeige zurueck auf den Knoten
+eq(svc.gui_write("/Settings/Protection/UndervoltageK3K4", 0), 0, "Unterspannung aus")
+feature_reply(feature_requests()[0], expected, seq=5)
+feature_reply(feature_requests()[0], expected, result=1, seq=6)
+eq(svc["/Settings/Protection/UndervoltageK3K4"], 10.5, "nach Ablehnung alter Wert")
+eq(feature_requests(), [], "keine Wiederholung nach Ablehnung")
+eq(svc.gui_write("/Settings/Comfort/FadeOn", 3), 0, "Schreiben ohne Antwort")
+node._config_tick(time.monotonic() + 4)
+eq(svc["/Settings/Comfort/FadeOn"], 1.5, "nach Timeout alter Wert")
+node.rebuild()
+svc = node.service
+eq(svc["/Settings/Comfort/FadeOn"], 1.5, "nach Neuaufbau des Dienstes erhalten")
+
+node.firmware = "0.3.12"
+node._cfg_pending.clear()
+node._cfg_poll_at = 0.0
+node.private_tick(time.monotonic())
+eq(svc["/Settings/Comfort/FadeOn"], None, "nach Rollback leer")
+
+eq(drv._diag_description(7, 2, 24), "K2 · Übertemperatur, Unterspannung", "neue Kanalfehler")
+eq(drv._diag_description(8, 0, 0), "Temperaturschutz aktiv", "E8")
+eq(drv._diag_description(9, 0, 2), "Unterspannung · K3/K4", "E9")
 
 print("\n" + "-" * 40)
 print("%d Pruefungen, %d Fehler" % (checks, fails))
