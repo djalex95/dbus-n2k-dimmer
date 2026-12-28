@@ -8,7 +8,11 @@
 
 ## Schutz und Komfort · 28.12.2026
 
-Unterstützung für Firmware 0.3.13 (Op 13/14, neue Fehlertexte E8/E9). 469 Treiber- und 140 Codec-Prüfungen bestanden. **Nicht auf dem Cerbo installiert, nicht am Gerät geprüft.** [Pfade](README.md)
+Unterstützung für Firmware 0.3.13 (Op 13/14, neue Fehlertexte E8/E9). 469 Treiber- und 140 Codec-Prüfungen bestanden. [Pfade](README.md)
+
+**Auf dem Cerbo installiert** (Venus OS v3.85, nur `dbus_n2k_dimmer.py` ersetzt). SHA256 `bef283e12e87793162586647d5813f7995887f1e7f719f09d7383e51f30fbe23`. Sicherung unter `/data/setupOptions/dbus-n2k-dimmer/before-features-20261228-130256/`.
+
+Am Dimmer 0.3.13 ohne Last geprüft: Anzeige aller Werte, Schreiben von vier Einstellungen mit Gegenlesen über CAN, Ablehnung von drei ungültigen Werten, Schalten K1. Bei angehobener Unterspannungsgrenze schaltete K1 ab, `ActiveErrors` und `LastError` zeigten Unterspannung K1/K2, nach dem Zurückstellen war der Fehler wieder weg. Übertemperatur am Gerät nicht ausgelöst. Die GUI wurde dabei nicht angesehen.
 
 ## GUI v2 · 27.12.2026
 
