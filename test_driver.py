@@ -1162,6 +1162,40 @@ feed(d, n2k.PGN_BINARY_STATUS, 14, bytes([0, 0b11111101, 255, 255, 255, 255, 255
 feed(d, n2k.PGN_LOAD_CONTROLLER, 14, bytes([255, 0, 2, 0, 0, 50, 0, 0]))
 eq(svc["/SwitchableOutput/0/Status"], drv.STATUS_ON, "eingeschaltet -> On")
 
+section("Ausgeloester Kanal: nur der Schalter quittiert")
+TRIPPED = bytes([0, 0b11111110, 255, 255, 255, 255, 255, 255])
+def commands():
+    # (Lastbefehle auf 126208, Quittierbefehle Op 1)
+    msgs = sent_messages(d.iface.sock)
+    return (sum(m[0] == n2k.PGN_GROUP_FUNCTION for m in msgs),
+            sum(m[0] == 61184 and m[4][3] == 1 for m in msgs))
+def reset_reply(result, faults):
+    r = bytearray([m[4] for m in sent_messages(d.iface.sock) if m[0] == 61184 and m[4][3] == 1][-1])
+    r[3], r[6], r[7] = 0x81, result, faults
+    feed(d, 61184, 14, bytes(r), dst=d.iface.address)
+out = "/SwitchableOutput/0/"
+feed(d, n2k.PGN_LOAD_CONTROLLER, 14, bytes([255, 0, 0, 0, 0, 50, 0, 0]))
+feed(d, n2k.PGN_BINARY_STATUS, 14, TRIPPED)
+d.iface.sock.sent.clear()
+for v in (40, 50, 60, 100):
+    eq(svc.gui_write(out + "Dimming", v), 2, "Regler %d %% abgelehnt" % v)
+eq(commands(), (0, 0), "Regler sendet nichts")
+eq(svc[out + "Dimming"], 50, "Regler springt zurueck")
+eq(svc.gui_write(out + "State", 1), 2, "Schalter quittiert, Kanal bleibt aus")
+eq(svc.gui_write(out + "State", 1), 2, "zweiter Klick vor der Antwort")
+eq(commands(), (0, 1), "genau ein Quittierbefehl, kein Einschaltbefehl")
+eq(svc[out + "State"], 0, "State bleibt 0")
+reset_reply(2, 8)
+eq(svc[out + "Status"], drv.STATUS_TRIPPED, "Ursache besteht noch: bleibt Tripped")
+eq(svc.gui_write(out + "State", 1), 2, "erneut quittieren")
+eq(commands(), (0, 2), "wieder nur quittiert")
+reset_reply(0, 0)
+eq(svc[out + "Status"], drv.STATUS_OFF, "quittiert, auch ohne 127501")
+eq(svc.gui_write(out + "State", 1), 0, "naechster Klick schaltet ein")
+check(commands()[0] > 0 and commands()[1] == 2, "jetzt ein Einschaltbefehl")
+feed(d, n2k.PGN_BINARY_STATUS, 14, TRIPPED)
+eq(svc.gui_write(out + "State", 0), 0, "Ausschalten geht immer")
+
 section("Diagnose des Dimmers, Fast Packet Op 12")
 d = build_driver()
 bring_up_node(d, (0,))
@@ -1352,6 +1386,10 @@ node.private_tick(time.monotonic())
 eq(svc["/Settings/Comfort/FadeOn"], None, "nach Rollback leer")
 
 eq(drv._diag_description(7, 2, 24), "K2 · Übertemperatur, Unterspannung", "neue Kanalfehler")
+eq(drv._diag_description(7, 3, 1), "K3 · Überstrom", "Auslöser unbekannt (ältere Firmware)")
+eq(drv._diag_description(7, 3, 0x21), "K3 · Überstrom (Hardware)", "Auslöser Hardware")
+eq(drv._diag_description(7, 3, 0x41), "K3 · Überstrom (Software)", "Auslöser Software")
+eq(drv._diag_description(7, 3, 0x45), "K3 · Überstrom (Software), Schaltfehler", "Auslöser und Schaltfehler")
 eq(drv._diag_description(8, 0, 0), "Temperaturschutz aktiv", "E8")
 eq(drv._diag_description(9, 0, 2), "Unterspannung · K3/K4", "E9")
 

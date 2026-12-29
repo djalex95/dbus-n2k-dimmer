@@ -476,4 +476,7 @@ aendert alle. Der HW-Schwellen-Eintrag hat `Settings/Adjustable` 0 (nur Anzeige)
 Ausgeloeste Kanaele (Treiber 1.13): meldet der Knoten in 127501 einen Fehler (2),
 steht `/SwitchableOutput/<cid>/Status` auf 0x02 "Tripped" (gui-v2: rot). Einmal
 einschalten loescht den Fehler im Knoten (Kanal bleibt aus), das zweite Einschalten
-schaltet ein.
+schaltet ein. Ab 1.18 sendet der Schalter dafuer den Fehlerreset (Operation 1) und der
+Helligkeitsregler ist gesperrt, solange der Kanal ausgeloest ist. Dimmer ab 0.3.14-rc.2
+verlangen das nach Ueberstrom: dort entsperrt der Schalter nur mit Treiber ab 1.18.
+Die Fehlerliste nennt bei diesen Dimmern auch, ob die Software oder die Hardware abgeschaltet hat.

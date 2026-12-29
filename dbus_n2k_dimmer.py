@@ -152,8 +152,10 @@ def _diag_description(code, channel, raw):
     if code == 1:
         return "Bluetooth · MPSL ASSERT %d, %d" % (raw >> 16, raw & 65535)
     if code == 7:
-        return "K%d · %s" % (channel, _diag_bits(raw,
-            ("Überstrom", "Treiberfehler", "Schaltfehler", "Übertemperatur",
+        # Bit 5/6: wer den Überstrom erkannt hat; ältere Firmware setzt keines davon.
+        by = {32: " (Hardware)", 64: " (Software)", 96: " (Hardware und Software)"}.get(raw & 96, "")
+        return "K%d · %s" % (channel, _diag_bits(raw & ~96,
+            ("Überstrom" + by, "Treiberfehler", "Schaltfehler", "Übertemperatur",
              "Unterspannung"), "Kanalfehler"))
     if code == 9:
         return "Unterspannung · %s" % _diag_bits(raw, ("K1/K2", "K3/K4"), "Versorgung")
@@ -644,8 +646,8 @@ class DimmerNode(object):
     def on_binary_status(self, d):
         """127501 des Knotens: Fehler (2) heisst ausgeloest, bis er zurueckgesetzt ist.
 
-        Der CAN LED Dimmer setzt den Fehler beim ersten Einschaltversuch zurueck,
-        erst der zweite schaltet ein (wie ein Sicherungsautomat)."""
+        Wie ein Sicherungsautomat: der erste Einschaltversuch am Schalter
+        quittiert nur (_on_write), erst der zweite schaltet ein."""
         if self.service is None or not self._private_supported():
             return
         for cid in self.channels:
@@ -851,6 +853,16 @@ class DimmerNode(object):
         what = parts[2]
 
         ch = self.channels.get(cid)
+        if ch is not None and ch.get("tripped"):
+            # Ausgeloest: nur der Schalter quittiert, ausdruecklich mit Op 1.
+            # Ein Zug am Regler besteht aus vielen Einschaltbefehlen und
+            # koennte sonst unbemerkt wieder einschalten. Der Kanal bleibt
+            # aus, deshalb wird der Wert auf dem D-Bus nicht uebernommen.
+            if what == "State" and int(value):
+                self._reset_fault(cid)
+                return False
+            if what == "Dimming":
+                return False
         toggle = ch is not None and ch.get("type") == OUTPUT_TYPE_TOGGLE
 
         if what == "State":
@@ -1394,6 +1406,9 @@ class DimmerNode(object):
                 return False
         except (ValueError, TypeError, IndexError):
             return False
+        return self._reset_fault(cid)
+
+    def _reset_fault(self, cid):
         pending = self._private_pending.get(cid)
         if pending and pending[0] == 1:
             return False
@@ -1420,6 +1435,11 @@ class DimmerNode(object):
         if pending[0] == 1:
             self.service[p + "Settings/ResetFault"] = 0
             self.service[p + "ResetFaultResult"] = payload[6]
+            if payload[6] == 0 and payload[7] == 0 and self.channels[cid].get("tripped"):
+                # Nicht auf 127501 warten: geht die Meldung verloren, wuerde
+                # der Schalter sonst weiter nur quittieren.
+                self.channels[cid]["tripped"] = False
+                self.service[p + "Status"] = self._status(cid)
 
     def private_tick(self, now):
         if self.service is None:
