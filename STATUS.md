@@ -1,12 +1,12 @@
-# Cerbo-Treiber · 1.18-dev
+# Cerbo-Treiber · 1.18
 
-[Release v1.15](https://github.com/djalex95/dbus-n2k-dimmer/releases/tag/v1.15) · Gemeinsamer Treiber für LED-Dimmer und Relaiskarte. Auf dem Cerbo-Testgerät läuft das Entwicklungsskript 1.18-dev mit der bestehenden Installation v1.14. Ein Paketupdate kann das Testskript ersetzen.
+[Release v1.18](https://github.com/djalex95/dbus-n2k-dimmer/releases/tag/v1.18) · Gemeinsamer Treiber für LED-Dimmer und Relaiskarte. Am 30.12.2026 nach den Dimmerprüfungen D1 bis D9 von Alex freigegeben. Auf dem Cerbo-Testgerät läuft derselbe Code als Einzelskript mit der Kennung 1.18-dev. Das Paket v1.18 wurde dort noch nicht als Ganzes installiert.
 
 ## Entsperren nach Überstrom · 29.12.2026
 
 Bei einem ausgelösten Kanal quittiert nur noch der Schalter (Op 1), der Helligkeitsregler wird abgelehnt. 486 Treiber- und 140 Codec-Prüfungen bestanden. Am 29.12.2026 auf dem Test-Cerbo installiert (nur `dbus_n2k_dimmer.py`, SHA256 `031ef4af3f9b675a699bf5d81d9c21a4867821f89f8ca6966b8d39e68691da25`, Sicherung unter `/data/setupOptions/dbus-n2k-dimmer/before-unlock-20261229-120239/`). Einstellungen unverändert. Verhalten der Oberfläche von Alex an K1 bis K4 bestätigt: Regler springt zurück, Schalter löscht beim ersten Tipp und schaltet beim zweiten ein (Schalter nur an K1).
 
-Danach ergänzt und am 29.12.2026 auf dem Test-Cerbo installiert (SHA256 `929f1ef27c974308760c3dc518e6adcadc3cef6f259afa830eac0d4f19925697`, Sicherung unter `/data/setupOptions/dbus-n2k-dimmer/before-trigger-20261229-203749/`): Die Fehlerliste nennt den Auslöser, „Überstrom (Software)“ oder „Überstrom (Hardware)“. Dimmer vor 0.3.14-rc.2 melden weiter nur „Überstrom“. 490 Treiber- und 140 Codec-Prüfungen bestanden. Ältere Treiber zeigen die neuen Fehlerbits nur als Zahl, deshalb Firmware und Treiber gemeinsam aktualisieren.
+Danach ergänzt und am 29.12.2026 auf dem Test-Cerbo installiert (SHA256 `929f1ef27c974308760c3dc518e6adcadc3cef6f259afa830eac0d4f19925697`, Sicherung unter `/data/setupOptions/dbus-n2k-dimmer/before-trigger-20261229-203749/`): Die Fehlerliste nennt den Auslöser, „Überstrom (Software)“ oder „Überstrom (Hardware)“. Dimmer vor 0.3.14 melden weiter nur „Überstrom“. 490 Treiber- und 140 Codec-Prüfungen bestanden. Ältere Treiber zeigen die neuen Fehlerbits nur als Zahl, deshalb Firmware und Treiber gemeinsam aktualisieren.
 
 ## Dimmer Rev. 0.6.1 · 28.12.2026
 

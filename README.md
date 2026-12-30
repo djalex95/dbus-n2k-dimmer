@@ -2,7 +2,7 @@
 
 ## Dimmer-Diagnose
 
-Ab Treiber 1.18-dev in der neuen Remote Console unter **Geräte → LED-Dimmer-BBD99480 → Eingänge** (bei umbenannten Geräten den eigenen Namen auswählen). Nach einem Treiberwechsel die Geräteliste bei Bedarf neu laden. Die Übersicht zeigt MCU-Temperatur, Maximum seit Start, aktive Fehler, letzten Fehler mit E-Code, Bluetooth-Zustand und Resetgrund. „Keine“ bedeutet aktuell fehlerfrei, „Keiner“ bedeutet kein Ereignis seit Start. Bei ausbleibenden Daten erlöschen die Werte.
+Ab Treiber 1.18 in der neuen Remote Console unter **Geräte → LED-Dimmer-BBD99480 → Eingänge** (bei umbenannten Geräten den eigenen Namen auswählen). Nach einem Treiberwechsel die Geräteliste bei Bedarf neu laden. Die Übersicht zeigt MCU-Temperatur, Maximum seit Start, aktive Fehler, letzten Fehler mit E-Code, Bluetooth-Zustand und Resetgrund. „Keine“ bedeutet aktuell fehlerfrei, „Keiner“ bedeutet kein Ereignis seit Start. Bei ausbleibenden Daten erlöschen die Werte.
 
 Die sechs schreibgeschützten `/GenericInput/0..5` verwenden die [Eingangsliste der GUI v2 1.3.22](https://github.com/victronenergy/gui-v2/blob/v1.3.22/pages/settings/devicelist/iochannel/GenericInputListDelegate.qml). Temperaturwerte nutzen die Einheit `/Temperature`, Textwerte diskrete Zustände mit `Settings/Labels`. Die Eingänge sind im Schalterpanel ausgeblendet. Keine zusätzliche Geräteinstanz, keine Änderung am GX-System. Die klassische GUI wurde nicht erweitert.
 
@@ -477,6 +477,6 @@ Ausgeloeste Kanaele (Treiber 1.13): meldet der Knoten in 127501 einen Fehler (2)
 steht `/SwitchableOutput/<cid>/Status` auf 0x02 "Tripped" (gui-v2: rot). Einmal
 einschalten loescht den Fehler im Knoten (Kanal bleibt aus), das zweite Einschalten
 schaltet ein. Ab 1.18 sendet der Schalter dafuer den Fehlerreset (Operation 1) und der
-Helligkeitsregler ist gesperrt, solange der Kanal ausgeloest ist. Dimmer ab 0.3.14-rc.2
+Helligkeitsregler ist gesperrt, solange der Kanal ausgeloest ist. Dimmer ab 0.3.14
 verlangen das nach Ueberstrom: dort entsperrt der Schalter nur mit Treiber ab 1.18.
 Die Fehlerliste nennt bei diesen Dimmern auch, ob die Software oder die Hardware abgeschaltet hat.
