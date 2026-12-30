@@ -1,6 +1,6 @@
 # Cerbo-Treiber · 1.18
 
-[Release v1.18](https://github.com/djalex95/dbus-n2k-dimmer/releases/tag/v1.18) · Gemeinsamer Treiber für LED-Dimmer und Relaiskarte. Am 30.12.2026 nach den Dimmerprüfungen D1 bis D9 von Alex freigegeben. Auf dem Cerbo-Testgerät läuft derselbe Code als Einzelskript mit der Kennung 1.18-dev. Das Paket v1.18 wurde dort noch nicht als Ganzes installiert.
+[Release v1.18](https://github.com/djalex95/dbus-n2k-dimmer/releases/tag/v1.18) · Gemeinsamer Treiber für LED-Dimmer und Relaiskarte. Am 30.12.2026 nach den Dimmerprüfungen D1 bis D9 von Alex freigegeben. Das veröffentlichte Paket wurde am 30.12.2026 mit VenusPkg auf dem Cerbo-Testgerät (Venus OS v3.85, mit SetupHelper) über v1.14 installiert. Konfiguration und Einstellungen blieben gleich, Schalten von K1 am Dimmer 0.3.14 geprüft. Ohne SetupHelper nicht geprüft.
 
 ## Entsperren nach Überstrom · 29.12.2026
 
